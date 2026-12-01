@@ -6,6 +6,24 @@ A terminal UI for managing docker-compose container image versions.
 
 Run dcum to start the UI. App will automatically find all docker-compose files in the current directory and subdirectories. All found container images will be displayed in a table. For each record you will be able to pick the version you want to upgrade to. After you have selected the versions you want to upgrade to, you can apply the changes.
 
+## Web UI
+
+dcum can also run in your browser instead of the terminal:
+
+```bash
+dcum --web
+```
+
+It scans the current directory like the terminal UI and serves the same table at http://127.0.0.1:8080, grouped by compose file. Pick a version for each service, then click **Save** to write the changes to your compose and `.env` files. **Refresh** checks the registries again, ignoring cached results, and **Updates only** hides services without updates. Press Ctrl+C to stop the server.
+
+Use `--listen` to serve it on another address:
+
+```bash
+dcum --web --listen 0.0.0.0:9000
+```
+
+The web UI has no authentication: anyone who can reach it can change your compose files. It only listens on localhost by default, so use `--listen` with another address only on a network you trust.
+
 ## Configuration
 
 dcum can be configured using a YAML configuration file. The configuration file can be placed in one of the following locations (in order of precedence):

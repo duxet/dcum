@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>dcum</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <img src="favicon.svg" alt="" width="24" height="24">
+        <span class="name">dcum</span>
+        <span class="root" id="root"></span>
+      </div>
+      <div class="actions">
+        <label class="toggle">
+          <input type="checkbox" id="updates-only">
+          <span class="track" aria-hidden="true"></span>
+          Updates only
+        </label>
+        <button type="button" class="btn" id="refresh" title="Check the registries again, ignoring cached results" disabled>Refresh</button>
+        <button type="button" class="btn btn-primary" id="save" disabled>Save</button>
+      </div>
+    </div>
+    <div class="progress" id="progress" role="progressbar" aria-label="Checking for updates" hidden><span></span></div>
+  </header>
+
+  <main>
+    <div class="banner" id="banner" role="alert" hidden></div>
+    <p class="summary" id="summary">Loading…</p>
+    <div class="card">
+      <div class="table-wrap">
+        <table id="table">
+          <thead></thead>
+        </table>
+      </div>
+      <p class="empty" id="empty" hidden></p>
+    </div>
+  </main>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

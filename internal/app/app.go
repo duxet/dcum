@@ -1,17 +1,28 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/duxet/dcum/internal/compose"
 	"github.com/duxet/dcum/internal/config"
 	"github.com/duxet/dcum/internal/registry"
 	"github.com/duxet/dcum/internal/ui"
+	"github.com/duxet/dcum/internal/web"
 )
 
+// Options controls how the application runs.
+type Options struct {
+	// Web serves the web UI on Listen instead of starting the terminal UI.
+	Web    bool
+	Listen string
+}
+
 // Run initializes and starts the application.
-func Run() error {
+func Run(opts Options) error {
 	// Load configuration
 	cfg, err := config.Load()
 	if err != nil {
@@ -35,6 +46,12 @@ func Run() error {
 
 	if len(images) == 0 {
 		fmt.Println("No docker-compose files found or no images found in them.")
+	}
+
+	if opts.Web {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return web.NewServer(cfg, wd, images, checker).ListenAndServe(ctx, opts.Listen)
 	}
 
 	appUI := ui.NewRoot(cfg)

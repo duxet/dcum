@@ -1,0 +1,288 @@
+'use strict';
+
+const LEVELS = ['patch', 'minor', 'major'];
+
+const table = document.getElementById('table');
+const saveButton = document.getElementById('save');
+const refreshButton = document.getElementById('refresh');
+const updatesOnly = document.getElementById('updates-only');
+const progress = document.getElementById('progress');
+const summary = document.getElementById('summary');
+const empty = document.getElementById('empty');
+const banner = document.getElementById('banner');
+const toastBox = document.getElementById('toast');
+
+let state = null; // last state sent by the server
+let layout = ''; // the files and services the rows were built for
+const rows = new Map(); // image id -> { tr, sig }; sig is the image the row shows
+const busy = new Map(); // image id -> selection requests not yet answered
+let selections = Promise.resolve(); // sends selection requests one at a time, in order
+let connected = false;
+let saving = false;
+let toastTimer;
+
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+
+function plural(n, word) {
+  return `${n} ${word}${n === 1 ? '' : 's'}`;
+}
+
+function hasUpdates(img) {
+  return LEVELS.some((level) => img.updates[level]);
+}
+
+function render(next) {
+  state = next;
+  document.title = `dcum · ${state.root}`;
+  document.getElementById('root').textContent = state.root;
+
+  const nextLayout = JSON.stringify([state.showContainer, state.images.map((img) => [img.id, img.file, img.service])]);
+  if (nextLayout !== layout) {
+    layout = nextLayout;
+    buildTable();
+  }
+  for (const img of state.images) renderRow(img);
+  applyFilter();
+  renderToolbar();
+}
+
+// buildTable creates a tbody per compose file and an empty row per image.
+function buildTable() {
+  const headers = ['Service', 'Image', 'Current', 'Update'];
+  if (state.showContainer) headers.splice(1, 0, 'Container');
+  table.tHead.replaceChildren(el('tr', {}, ...headers.map((text) => el('th', { scope: 'col', textContent: text }))));
+  for (const tbody of [...table.tBodies]) tbody.remove();
+  rows.clear();
+
+  let tbody = null;
+  for (const img of state.images) {
+    if (tbody?.dataset.file !== img.file) {
+      const count = state.images.filter((other) => other.file === img.file).length;
+      const header = el('th', { colSpan: headers.length, scope: 'colgroup' },
+        el('span', { className: 'file', textContent: img.file }),
+        el('span', { className: 'count', textContent: plural(count, 'service') }));
+      tbody = el('tbody', {}, el('tr', { className: 'group' }, header));
+      tbody.dataset.file = img.file;
+      table.append(tbody);
+    }
+    const tr = el('tr');
+    tr.dataset.id = img.id;
+    tbody.append(tr);
+    rows.set(img.id, { tr, sig: '' });
+  }
+}
+
+// renderRow redraws a row when its image changed, keeping keyboard focus. It
+// leaves the row alone while the user's selections are on their way, so that
+// state from before them doesn't undo the latest choice.
+function renderRow(img) {
+  const row = rows.get(img.id);
+  const sig = JSON.stringify(img);
+  if (row.sig === sig || busy.has(img.id)) return;
+  row.sig = sig;
+
+  const { tr } = row;
+  const active = document.activeElement;
+  const focused = tr.contains(active) ? active.value : undefined;
+
+  const cells = [el('td', { className: 'service', textContent: img.service })];
+  if (state.showContainer) cells.push(el('td', { className: 'mono container', textContent: img.container ?? '' }));
+  // Long image names may wrap after a slash, but never inside a word.
+  const imageParts = img.image.split(/(?<=\/)/).flatMap((part, i) => (i ? [el('wbr'), part] : [part]));
+  cells.push(el('td', { className: 'mono image' }, ...imageParts), currentCell(img), updateCell(img));
+  tr.replaceChildren(...cells);
+
+  const level = LEVELS.find((l) => img.selected && img.updates[l] === img.selected);
+  if (level) tr.dataset.level = level;
+  else delete tr.dataset.level;
+
+  if (focused !== undefined) {
+    const inputs = [...tr.querySelectorAll('input')];
+    (inputs.find((input) => input.value === focused) ?? inputs.find((input) => input.checked))?.focus();
+  }
+}
+
+function currentCell(img) {
+  const td = el('td', { className: 'current' }, el('span', { className: 'version', textContent: img.current, title: img.current }));
+  if (img.envVar) {
+    td.append(el('span', { className: 'tag', textContent: 'env', title: `Set by ${img.envVar} in ${img.envFile}` }));
+  }
+  return td;
+}
+
+function updateCell(img) {
+  const td = el('td', { className: 'update' });
+  if (img.status === 'pending') {
+    td.append(el('span', { className: 'status', textContent: 'Waiting…' }));
+  } else if (img.status === 'checking') {
+    td.append(el('span', { className: 'status' }, el('span', { className: 'spinner' }), 'Checking…'));
+  } else if (img.status === 'failed') {
+    td.append(
+      el('span', { className: 'status failed', textContent: 'Check failed' }),
+      el('span', { className: 'error-detail', textContent: img.error, title: img.error }),
+    );
+  } else if (!hasUpdates(img)) {
+    td.append(el('span', { className: 'status', textContent: 'No updates' }));
+  } else {
+    const choices = el('div', { className: 'choices' }, choice(img, 'keep', ''));
+    choices.setAttribute('role', 'radiogroup');
+    choices.setAttribute('aria-label', `Version of ${img.service}`);
+    for (const level of LEVELS) {
+      if (img.updates[level]) choices.append(choice(img, level, img.updates[level]));
+    }
+    td.append(choices);
+  }
+  return td;
+}
+
+function choice(img, level, version) {
+  const keep = level === 'keep';
+  const chip = el('span', { className: 'chip', title: keep ? `Keep ${img.current}` : `${version} (${level} update)` },
+    el('span', { className: 'ver', textContent: keep ? 'Keep' : version }));
+  if (!keep) chip.append(el('span', { className: 'level', textContent: level }));
+  const input = el('input', { type: 'radio', name: `version-${img.id}`, value: version, checked: img.selected === version });
+  return el('label', { className: `choice ${level}` }, input, chip);
+}
+
+function applyFilter() {
+  const only = updatesOnly.checked;
+  const shownFiles = new Set();
+  for (const img of state.images) {
+    const shown = !only || hasUpdates(img);
+    rows.get(img.id).tr.hidden = !shown;
+    if (shown) shownFiles.add(img.file);
+  }
+  for (const tbody of table.tBodies) tbody.hidden = !shownFiles.has(tbody.dataset.file);
+
+  let message = '';
+  if (state.images.length === 0) {
+    message = `No images found in compose files under ${state.root}.`;
+  } else if (shownFiles.size === 0) {
+    message = state.checking ? 'No updates found yet…' : 'No updates available.';
+  }
+  empty.textContent = message;
+  empty.hidden = !message;
+  table.hidden = Boolean(message);
+}
+
+function renderToolbar() {
+  const { images, checking, done, total } = state;
+  const selected = images.filter((img) => img.selected).length;
+  saveButton.textContent = selected ? `Save ${plural(selected, 'update')}` : 'Save';
+  saveButton.disabled = !connected || saving || checking || selected === 0;
+  saveButton.title = checking && selected ? 'Wait for the update check to finish' : '';
+  refreshButton.disabled = !connected || checking || images.length === 0;
+
+  progress.hidden = !checking;
+  progress.firstElementChild.style.width = `${total ? (100 * done) / total : 0}%`;
+  progress.setAttribute('aria-valuemax', total);
+  progress.setAttribute('aria-valuenow', done);
+
+  if (images.length === 0) {
+    summary.textContent = '';
+    return;
+  }
+  const parts = [`${plural(images.length, 'service')} in ${plural(new Set(images.map((img) => img.file)).size, 'file')}`];
+  if (checking) {
+    parts.push(`Checking for updates… ${done} of ${total}`);
+  } else {
+    const withUpdates = images.filter(hasUpdates).length;
+    const failed = images.filter((img) => img.status === 'failed').length;
+    parts.push(withUpdates ? `${plural(withUpdates, 'service')} with updates` : 'no updates');
+    if (failed) parts.push(`${plural(failed, 'check')} failed`);
+  }
+  summary.textContent = parts.join(' · ');
+}
+
+function toast(message, isError = false) {
+  toastBox.textContent = message;
+  toastBox.classList.toggle('error', isError);
+  toastBox.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toastBox.hidden = true; }, isError ? 8000 : 4000);
+}
+
+async function api(method, path, body) {
+  const options = { method };
+  if (body !== undefined) {
+    options.headers = { 'Content-Type': 'application/json' };
+    options.body = JSON.stringify(body);
+  }
+  const res = await fetch(path, options);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `${res.status} ${res.statusText}`.trim());
+  return data;
+}
+
+table.addEventListener('change', (event) => {
+  const id = Number(event.target.closest('tr').dataset.id);
+  const selected = event.target.value;
+  busy.set(id, (busy.get(id) ?? 0) + 1);
+  selections = selections.then(async () => {
+    try {
+      await api('PUT', `api/images/${id}`, { selected });
+      const img = state.images.find((i) => i.id === id);
+      if (img) img.selected = selected; // the event stream confirms it shortly
+    } catch (err) {
+      toast(`Couldn't select ${selected || 'the current version'}: ${err.message}`, true);
+      const row = rows.get(id);
+      if (row) row.sig = ''; // redraw the row to undo the click
+    }
+    const left = busy.get(id) - 1;
+    if (left > 0) {
+      busy.set(id, left);
+    } else {
+      busy.delete(id);
+      render(state);
+    }
+  });
+});
+
+refreshButton.addEventListener('click', async () => {
+  refreshButton.disabled = true;
+  try {
+    await selections;
+    await api('POST', 'api/check');
+  } catch (err) {
+    toast(`Couldn't refresh: ${err.message}`, true);
+    renderToolbar();
+  }
+});
+
+saveButton.addEventListener('click', async () => {
+  saving = true;
+  renderToolbar();
+  try {
+    await selections; // save the choices still on their way
+    const { saved } = await api('POST', 'api/save');
+    toast(`Saved ${plural(saved, 'update')}.`);
+  } catch (err) {
+    toast(`Couldn't save: ${err.message}`, true);
+  } finally {
+    saving = false;
+    renderToolbar();
+  }
+});
+
+updatesOnly.addEventListener('change', () => {
+  if (state) applyFilter();
+});
+
+const events = new EventSource('api/events');
+events.onopen = () => {
+  connected = true;
+  banner.hidden = true;
+};
+events.onmessage = (event) => render(JSON.parse(event.data));
+events.onerror = () => {
+  connected = false;
+  banner.textContent = events.readyState === EventSource.CLOSED
+    ? 'Disconnected from dcum. Reload the page to try again.'
+    : "Can't reach dcum. Is it still running? Retrying…";
+  banner.hidden = false;
+  if (state) renderToolbar();
+};
