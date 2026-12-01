@@ -1,8 +1,15 @@
 package registry
 
 import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,7 +20,7 @@ import (
 // returns the number of times it listed them.
 func fakeTags(c *Checker, tags ...string) *int {
 	lookups := 0
-	c.listTags = func(name.Repository) ([]string, error) {
+	c.listTags = func(context.Context, name.Repository) ([]string, error) {
 		lookups++
 		return tags, nil
 	}
@@ -156,5 +163,96 @@ func TestApplyTransform(t *testing.T) {
 				t.Errorf("Expected %q, got %q", tc.expected, output)
 			}
 		})
+	}
+}
+
+// fakeRegistry serves the tags of team/app and returns that image's name.
+// With a user, it requires those basic auth credentials. With hang, it
+// doesn't answer the tag list.
+func fakeRegistry(t *testing.T, user, password string, hang bool) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if u, p, ok := r.BasicAuth(); user != "" && (!ok || u != user || p != password) {
+			w.Header().Set("WWW-Authenticate", `Basic realm="dcum test"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/v2/":
+		case "/v2/team/app/tags/list":
+			if hang {
+				select {
+				case <-r.Context().Done():
+				case <-time.After(10 * time.Second):
+				}
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"name": "team/app", "tags": []string{"1.0.0", "1.0.1", "1.1.0"}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return strings.TrimPrefix(srv.URL, "http://") + "/team/app"
+}
+
+// dockerConfig makes credential lookups read a Docker config file with the
+// given content.
+func dockerConfig(t *testing.T, content string) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DOCKER_CONFIG", dir)
+}
+
+func TestListTagsUsesDockerCredentials(t *testing.T) {
+	image := fakeRegistry(t, "me", "secret", false)
+	registry, _, _ := strings.Cut(image, "/")
+	auth := base64.StdEncoding.EncodeToString([]byte("me:secret"))
+	dockerConfig(t, fmt.Sprintf(`{"auths": {%q: {"auth": %q}}}`, registry, auth))
+
+	got, err := newChecker("", time.Hour).GetUpdateCandidates(image, "1.0.0", "", "", "", false)
+	if err != nil {
+		t.Fatalf("lookup with credentials: %v", err)
+	}
+	if want := (UpdateCandidates{Patch: "1.0.1", Minor: "1.1.0"}); got != want {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+
+	dockerConfig(t, `{}`)
+	if _, err := newChecker("", time.Hour).GetUpdateCandidates(image, "1.0.0", "", "", "", false); err == nil {
+		t.Error("lookup without credentials succeeded, want the registry to refuse it")
+	}
+}
+
+func TestListTagsWithBrokenCredentialHelper(t *testing.T) {
+	image := fakeRegistry(t, "", "", false)
+	dockerConfig(t, `{"credsStore": "dcum-test-missing-helper"}`)
+
+	if _, err := newChecker("", time.Hour).GetUpdateCandidates(image, "1.0.0", "", "", "", false); err != nil {
+		t.Errorf("a public image failed because the credential helper is missing: %v", err)
+	}
+}
+
+func TestListTagsTimesOut(t *testing.T) {
+	image := fakeRegistry(t, "", "", true)
+	dockerConfig(t, `{}`)
+	c := newChecker("", time.Hour)
+	c.timeout = 100 * time.Millisecond
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.GetUpdateCandidates(image, "1.0.0", "", "", "", false)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("lookup of a hung registry succeeded, want a timeout error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("lookup of a hung registry didn't time out")
 	}
 }

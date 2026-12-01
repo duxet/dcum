@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -12,10 +13,15 @@ import (
 	"time"
 
 	"github.com/Masterminds/semver/v3"
+	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"golang.org/x/sync/singleflight"
 )
+
+// lookupTimeout limits how long listing the tags of an image may take, so a
+// registry that stops responding can't stall a check.
+const lookupTimeout = 30 * time.Second
 
 // Checker checks for updates in container registries.
 type Checker struct {
@@ -24,7 +30,26 @@ type Checker struct {
 	cachePath string
 	cacheTTL  time.Duration
 	sf        singleflight.Group
-	listTags  func(name.Repository) ([]string, error)
+	timeout   time.Duration
+	listTags  func(context.Context, name.Repository) ([]string, error)
+}
+
+// dockerKeychain finds registry credentials like docker pull does, in the
+// Docker config file and its credential helpers. If they can't be read, for
+// example because a configured helper isn't installed, lookups go ahead
+// anonymously, which works for public images.
+type dockerKeychain struct{}
+
+func (dockerKeychain) Resolve(target authn.Resource) (authn.Authenticator, error) {
+	auth, err := authn.DefaultKeychain.Resolve(target)
+	if err != nil {
+		return authn.Anonymous, nil
+	}
+	return auth, nil
+}
+
+func listTags(ctx context.Context, repo name.Repository) ([]string, error) {
+	return remote.List(repo, remote.WithContext(ctx), remote.WithAuthFromKeychain(dockerKeychain{}))
 }
 
 type CachedCandidates struct {
@@ -52,7 +77,8 @@ func newChecker(cachePath string, cacheTTL time.Duration) *Checker {
 		cache:     make(map[string]CachedCandidates),
 		cachePath: cachePath,
 		cacheTTL:  cacheTTL,
-		listTags:  func(repo name.Repository) ([]string, error) { return remote.List(repo) },
+		timeout:   lookupTimeout,
+		listTags:  listTags,
 	}
 	c.loadCache()
 	return c
@@ -169,7 +195,9 @@ func (c *Checker) GetUpdateCandidates(imageName, currentVersion string, includeR
 		}
 
 		// Fetch tags
-		tags, err := c.listTags(repo)
+		ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
+		defer cancel()
+		tags, err := c.listTags(ctx, repo)
 		if err != nil {
 			return candidates, fmt.Errorf("listing tags: %w", err)
 		}
