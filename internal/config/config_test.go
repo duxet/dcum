@@ -2,6 +2,7 @@ package config
 
 import (
 	"testing"
+	"time"
 
 	"github.com/spf13/viper"
 )
@@ -45,5 +46,44 @@ func TestLoadAutoSelectMaxInvalid(t *testing.T) {
 
 	if _, err := Load(); err == nil {
 		t.Fatal("expected error for invalid autoselect_max")
+	}
+}
+
+func TestLoadCacheTTL(t *testing.T) {
+	for _, tc := range []struct {
+		env  string // DCUM_CACHE_TTL; empty values are ignored
+		want time.Duration
+	}{
+		{"", time.Hour},
+		{" 12h ", 12 * time.Hour},
+		{"90m", 90 * time.Minute},
+		{"0", 0},
+	} {
+		t.Run(tc.env, func(t *testing.T) {
+			isolate(t)
+			t.Setenv("DCUM_CACHE_TTL", tc.env)
+
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if cfg.CacheTTL != tc.want {
+				t.Errorf("expected %v, got %v", tc.want, cfg.CacheTTL)
+			}
+		})
+	}
+}
+
+func TestLoadCacheTTLInvalid(t *testing.T) {
+	// A number without a unit is rejected rather than read as nanoseconds.
+	for _, env := range []string{"3600", "-5m", "soon"} {
+		t.Run(env, func(t *testing.T) {
+			isolate(t)
+			t.Setenv("DCUM_CACHE_TTL", env)
+
+			if _, err := Load(); err == nil {
+				t.Errorf("expected error for cache_ttl %q", env)
+			}
+		})
 	}
 }

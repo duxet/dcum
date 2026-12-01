@@ -30,7 +30,7 @@ func Run(opts Options) error {
 	}
 
 	scanner := compose.NewScanner(cfg.ExcludePatterns)
-	checker := registry.NewChecker()
+	checker := registry.NewChecker(cfg.CacheTTL)
 
 	// Start scanning from current directory
 	wd, err := os.Getwd()

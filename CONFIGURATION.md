@@ -16,6 +16,7 @@ exclude_patterns:
   - "**/venv/**"
 
 autoselect_max: minor
+cache_ttl: 12h
 ```
 
 ## Automatic Version Selection
@@ -28,6 +29,10 @@ autoselect_max: minor
 
 Updates above this level are still listed and can be selected manually with Enter. The `dcum.autoselect.max` label on a service overrides this setting, so you can lower it for one service (e.g. a database) or raise it for one service when the global setting is lower. An invalid value stops dcum at startup with an error.
 
+## Registry Cache
+
+`cache_ttl` sets how long dcum reuses the updates it found in the registries before looking them up again. Use a duration like `30m`, `12h` or `1h30m` (default `1h`), or `0` to check the registries on every start. Refreshing always checks them, whatever `cache_ttl` is. A value without a unit, like `3600`, stops dcum at startup with an error.
+
 ## Using Environment Variables
 
 You can also configure dcum using environment variables with the `DCUM_` prefix:
@@ -38,6 +43,9 @@ export DCUM_EXCLUDE_PATTERNS="**/node_modules/**,**/.git/**,**/vendor/**"
 
 # Never select major updates automatically
 export DCUM_AUTOSELECT_MAX=minor
+
+# Check the registries on every start
+export DCUM_CACHE_TTL=0
 
 # Run dcum
 ./dcum

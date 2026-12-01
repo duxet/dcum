@@ -22,7 +22,9 @@ type Checker struct {
 	cacheMu   sync.Mutex
 	cache     map[string]CachedCandidates
 	cachePath string
+	cacheTTL  time.Duration
 	sf        singleflight.Group
+	listTags  func(name.Repository) ([]string, error)
 }
 
 type CachedCandidates struct {
@@ -30,20 +32,36 @@ type CachedCandidates struct {
 	Timestamp  time.Time
 }
 
-func NewChecker() *Checker {
-	c := &Checker{
-		cache: make(map[string]CachedCandidates),
-	}
-
+// NewChecker returns a checker that saves the update candidates it finds in
+// the user's cache directory and reuses them for cacheTTL.
+func NewChecker(cacheTTL time.Duration) *Checker {
+	cachePath := ""
 	if cacheDir, err := os.UserCacheDir(); err == nil {
 		dcumCacheDir := filepath.Join(cacheDir, "dcum")
 		if err := os.MkdirAll(dcumCacheDir, 0755); err == nil {
-			c.cachePath = filepath.Join(dcumCacheDir, "registry_cache.json")
-			c.loadCache()
+			cachePath = filepath.Join(dcumCacheDir, "registry_cache.json")
 		}
 	}
+	return newChecker(cachePath, cacheTTL)
+}
 
+// newChecker returns a checker that caches candidates in cachePath, or only
+// in memory if cachePath is empty.
+func newChecker(cachePath string, cacheTTL time.Duration) *Checker {
+	c := &Checker{
+		cache:     make(map[string]CachedCandidates),
+		cachePath: cachePath,
+		cacheTTL:  cacheTTL,
+		listTags:  func(repo name.Repository) ([]string, error) { return remote.List(repo) },
+	}
+	c.loadCache()
 	return c
+}
+
+// fresh reports whether a cache entry was stored less than cacheTTL ago.
+func (c *Checker) fresh(entry CachedCandidates) bool {
+	age := time.Since(entry.Timestamp)
+	return age >= 0 && age < c.cacheTTL
 }
 
 func (c *Checker) loadCache() {
@@ -55,7 +73,7 @@ func (c *Checker) loadCache() {
 		return // Ignore error, start fresh
 	}
 	var loaded map[string]CachedCandidates
-	if err := json.Unmarshal(data, &loaded); err == nil {
+	if err := json.Unmarshal(data, &loaded); err == nil && loaded != nil {
 		c.cache = loaded
 	}
 }
@@ -67,6 +85,12 @@ func (c *Checker) saveCache() {
 	c.cacheMu.Lock()
 	defer c.cacheMu.Unlock()
 
+	// Drop expired entries so that the file doesn't keep growing.
+	for key, entry := range c.cache {
+		if !c.fresh(entry) {
+			delete(c.cache, key)
+		}
+	}
 	data, err := json.MarshalIndent(c.cache, "", "  ")
 	if err == nil {
 		_ = os.WriteFile(c.cachePath, data, 0644)
@@ -113,7 +137,7 @@ func (c *Checker) GetUpdateCandidates(imageName, currentVersion string, includeR
 
 	if !forceRefresh {
 		c.cacheMu.Lock()
-		if val, ok := c.cache[cacheKey]; ok {
+		if val, ok := c.cache[cacheKey]; ok && c.fresh(val) {
 			c.cacheMu.Unlock()
 			return val.Candidates, nil
 		}
@@ -123,7 +147,7 @@ func (c *Checker) GetUpdateCandidates(imageName, currentVersion string, includeR
 	val, err, _ := c.sf.Do(cacheKey, func() (interface{}, error) {
 		if !forceRefresh {
 			c.cacheMu.Lock()
-			if val, ok := c.cache[cacheKey]; ok {
+			if val, ok := c.cache[cacheKey]; ok && c.fresh(val) {
 				c.cacheMu.Unlock()
 				return val.Candidates, nil
 			}
@@ -145,7 +169,7 @@ func (c *Checker) GetUpdateCandidates(imageName, currentVersion string, includeR
 		}
 
 		// Fetch tags
-		tags, err := remote.List(repo)
+		tags, err := c.listTags(repo)
 		if err != nil {
 			return candidates, fmt.Errorf("listing tags: %w", err)
 		}

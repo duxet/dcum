@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/spf13/viper"
 )
@@ -18,6 +19,10 @@ type Config struct {
 	// selected automatically for all services. The dcum.autoselect.max label
 	// overrides it per service.
 	AutoSelectMax string `mapstructure:"autoselect_max"`
+
+	// CacheTTL is how long update candidates found in the registries are
+	// reused before they are looked up again. Set from cache_ttl.
+	CacheTTL time.Duration `mapstructure:"-"`
 
 	// UI configuration
 	UI struct {
@@ -51,6 +56,7 @@ func Load() (*Config, error) {
 		"**/vendor/**",
 	})
 	viper.SetDefault("autoselect_max", "major")
+	viper.SetDefault("cache_ttl", "1h")
 	viper.SetDefault("ui.show_container", false)
 
 	// Allow environment variables with DCUM_ prefix
@@ -75,6 +81,14 @@ func Load() (*Config, error) {
 	case "patch", "minor", "major":
 	default:
 		return nil, fmt.Errorf("invalid autoselect_max %q: must be patch, minor or major", cfg.AutoSelectMax)
+	}
+
+	// Parsed here rather than by Unmarshal, which would read a bare number
+	// like 3600 as nanoseconds.
+	cacheTTL := strings.TrimSpace(viper.GetString("cache_ttl"))
+	cfg.CacheTTL, err = time.ParseDuration(cacheTTL)
+	if err != nil || cfg.CacheTTL < 0 {
+		return nil, fmt.Errorf("invalid cache_ttl %q: must be a duration like 30m or 12h, or 0", cacheTTL)
 	}
 
 	return &cfg, nil
