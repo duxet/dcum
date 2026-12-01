@@ -27,6 +27,7 @@ const (
 // Root represents the UI application.
 type Root struct {
 	app              *tview.Application
+	pages            *tview.Pages // the grid, and dialogs over it
 	grid             *tview.Grid
 	table            *tview.Table
 	progressBar      *tview.TextView
@@ -39,6 +40,7 @@ type Root struct {
 	displayedIndices []int // Maps table row to index in images slice
 	isChecking       bool
 	checkingMu       sync.Mutex
+	statusMessages   int // counts status bar messages, so an old one doesn't clear a newer one
 }
 
 // NewRoot creates a new UI application.
@@ -69,6 +71,7 @@ func NewRoot(cfg *config.Config) *Root {
 
 	r := &Root{
 		app:              app,
+		pages:            tview.NewPages().AddPage(mainPage, grid, true, true),
 		grid:             grid,
 		table:            table,
 		progressBar:      progressBar,
@@ -93,7 +96,9 @@ func (r *Root) setLayout(showProgress bool) {
 		r.grid.AddItem(r.table, 0, 0, 1, 1, 0, 0, true)
 		r.grid.AddItem(r.statusBar, 1, 0, 1, 1, 0, 0, false)
 	}
-	r.app.SetFocus(r.table)
+	if !r.dialogOpen() {
+		r.app.SetFocus(r.table)
+	}
 }
 
 func (r *Root) updateProgressBar(current, total int) {
@@ -132,10 +137,13 @@ func (r *Root) Render(images []compose.ContainerImage, checker *registry.Checker
 		}
 	})
 
-	r.app.SetRoot(r.grid, true).EnableMouse(true)
+	r.app.SetRoot(r.pages, true).EnableMouse(true)
 
 	// Add 'q' to quit, 's' to save, 'r' to refresh
 	r.app.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
+		if r.dialogOpen() {
+			return event // the dialog handles its keys
+		}
 		if event.Rune() == 'q' {
 			r.app.Stop()
 			return nil
@@ -315,16 +323,31 @@ func (r *Root) updateStatusBar() {
 }
 
 func (r *Root) saveChanges() {
-	scanner := compose.NewScanner([]string{}) // No exclusion needed for saving
-	if err := scanner.UpdateImages(r.images); err != nil {
-		// Show error modal (simplification: just print to stderr for now or panic?)
-		// To show in TUI needs a valid modal primitive.
-		// Let's print to stdout/stderr which might mess selection but at least logic runs.
-		// Better: Change title of table to show error?
-		r.table.SetTitle(fmt.Sprintf("Error saving: %v", err))
+	saved := 0
+	for _, img := range r.images {
+		if img.NewVersion != "" {
+			saved++
+		}
+	}
+	if saved == 0 {
+		r.showStatus("[yellow]No updates selected.[-]")
 		return
 	}
-	r.table.SetTitle("Changes saved successfully!")
+	scanner := compose.NewScanner([]string{}) // No exclusion needed for saving
+	if err := scanner.UpdateImages(r.images); err != nil {
+		message := err.Error()
+		if wd, err := filepath.Abs("."); err == nil {
+			// Show paths relative to the current directory, like the table does.
+			message = strings.ReplaceAll(message, wd+string(filepath.Separator), "")
+		}
+		r.showError("Nothing was saved", message)
+		return
+	}
+	if saved == 1 {
+		r.showStatus("[green]Saved 1 update.[-]")
+	} else {
+		r.showStatus(fmt.Sprintf("[green]Saved %d updates.[-]", saved))
+	}
 
 	// Reload/Reset UI state? modify current versions in memory?
 	for i, img := range r.images {
@@ -338,6 +361,55 @@ func (r *Root) saveChanges() {
 		}
 	}
 	r.refreshTable()
+}
+
+// mainPage is the name of the page with the table.
+const mainPage = "main"
+
+func (r *Root) dialogOpen() bool {
+	name, _ := r.pages.GetFrontPage()
+	return name != mainPage
+}
+
+// showStatus shows a message in the status bar for a few seconds, then the
+// key help again.
+func (r *Root) showStatus(message string) {
+	r.statusMessages++
+	shown := r.statusMessages
+	r.statusBar.SetText(message)
+	time.AfterFunc(5*time.Second, func() {
+		r.app.QueueUpdateDraw(func() {
+			if r.statusMessages == shown {
+				r.updateStatusBar()
+			}
+		})
+	})
+}
+
+// showError shows a message in a dialog over the table until Enter or Esc is
+// pressed.
+func (r *Root) showError(title, message string) {
+	const width = 80
+	lines := len(tview.WordWrap(message, width-6)) + 2
+	text := tview.NewTextView().
+		SetDynamicColors(true).
+		SetText(tview.Escape(message) + "\n\n[gray]Press Enter to close.[-]")
+	text.SetBorder(true).
+		SetTitle(" "+title+" ").
+		SetBorderPadding(1, 1, 2, 2)
+	text.SetDoneFunc(func(tcell.Key) {
+		r.pages.RemovePage("error")
+		r.app.SetFocus(r.table)
+	})
+	dialog := tview.NewFlex().
+		AddItem(nil, 0, 1, false).
+		AddItem(tview.NewFlex().SetDirection(tview.FlexRow).
+			AddItem(nil, 0, 1, false).
+			AddItem(text, min(lines+4, 24), 0, true).
+			AddItem(nil, 0, 1, false), width, 0, true).
+		AddItem(nil, 0, 1, false)
+	r.pages.AddPage("error", dialog, true, true)
+	r.app.SetFocus(text)
 }
 
 func (r *Root) cycleVersion(index int) {
