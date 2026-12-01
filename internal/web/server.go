@@ -3,7 +3,6 @@
 package web
 
 import (
-	"cmp"
 	"context"
 	"embed"
 	"encoding/json"
@@ -78,7 +77,7 @@ func NewServer(cfg *config.Config, root string, images []compose.ContainerImage,
 		checker:       checker,
 		autoSelectMax: autoSelectMax,
 		showContainer: cfg.UI.ShowContainer,
-		images:        sortImages(images),
+		images:        slices.Clone(images),
 		checks:        make([]imageCheck, len(images)),
 		watchers:      make(map[chan struct{}]struct{}),
 	}
@@ -86,26 +85,6 @@ func NewServer(cfg *config.Config, root string, images []compose.ContainerImage,
 		s.checks[i].status = statusPending
 	}
 	return s
-}
-
-// sortImages returns a copy of images with the services of each file sorted
-// by name. The scanner returns them in random order, which would make rows
-// move around between runs.
-func sortImages(images []compose.ContainerImage) []compose.ContainerImage {
-	fileOrder := make(map[string]int)
-	for _, img := range images {
-		if _, ok := fileOrder[img.FilePath]; !ok {
-			fileOrder[img.FilePath] = len(fileOrder)
-		}
-	}
-	sorted := slices.Clone(images)
-	slices.SortStableFunc(sorted, func(a, b compose.ContainerImage) int {
-		return cmp.Or(
-			cmp.Compare(fileOrder[a.FilePath], fileOrder[b.FilePath]),
-			cmp.Compare(a.ServiceName, b.ServiceName),
-		)
-	})
-	return sorted
 }
 
 // ListenAndServe listens on addr and serves the UI until ctx is canceled.

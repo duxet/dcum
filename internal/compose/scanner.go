@@ -3,9 +3,11 @@ package compose
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/compose-spec/compose-go/v2/cli"
@@ -384,7 +386,9 @@ func parseComposeFile(path string) ([]ContainerImage, error) {
 	}
 
 	var images []ContainerImage
-	for _, service := range project.Services {
+	// Services is a map, so sort them to list them in the same order every time.
+	for _, serviceName := range slices.Sorted(maps.Keys(project.Services)) {
+		service := project.Services[serviceName]
 		imageName := service.Image
 		if imageName == "" {
 			continue

@@ -118,19 +118,19 @@ func findImage(t *testing.T, st state, service string) imageState {
 	return imageState{}
 }
 
-func TestStateOrdersServicesAndUsesRelativePaths(t *testing.T) {
+func TestStateKeepsScanOrderAndUsesRelativePaths(t *testing.T) {
 	root := filepath.FromSlash("/stacks")
 	fileA := filepath.Join(root, "a", "compose.yml")
 	fileB := filepath.Join(root, "b", "compose.yml")
 	images := []compose.ContainerImage{
-		{ServiceName: "web", ImageName: "nginx", CurrentVersion: "1.25.0", FilePath: fileB},
 		{ServiceName: "app", ImageName: "traefik", CurrentVersion: "v2.10.4", FilePath: fileB,
 			EnvVarName: "TRAEFIK_VERSION", EnvFilePath: filepath.Join(root, "b", ".env")},
+		{ServiceName: "web", ImageName: "nginx", CurrentVersion: "1.25.0", FilePath: fileB},
 		{ServiceName: "db", ImageName: "postgres", CurrentVersion: "16.4", FilePath: fileA},
 	}
 	st := NewServer(defaultConfig, root, images, &fakeChecker{}).snapshot()
 
-	// Files keep the scan order, services are sorted within a file.
+	// The scanner decides the order; the server keeps it.
 	var got []string
 	for i, img := range st.Images {
 		if img.ID != i || img.Status != statusPending {

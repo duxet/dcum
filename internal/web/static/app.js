@@ -58,15 +58,17 @@ function buildTable() {
   for (const tbody of [...table.tBodies]) tbody.remove();
   rows.clear();
 
-  let tbody = null;
+  const groups = new Map(); // file -> tbody
   for (const img of state.images) {
-    if (tbody?.dataset.file !== img.file) {
+    let tbody = groups.get(img.file);
+    if (!tbody) {
       const count = state.images.filter((other) => other.file === img.file).length;
       const header = el('th', { colSpan: headers.length, scope: 'colgroup' },
         el('span', { className: 'file', textContent: img.file }),
         el('span', { className: 'count', textContent: plural(count, 'service') }));
       tbody = el('tbody', {}, el('tr', { className: 'group' }, header));
       tbody.dataset.file = img.file;
+      groups.set(img.file, tbody);
       table.append(tbody);
     }
     const tr = el('tr');
