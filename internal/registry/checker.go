@@ -23,6 +23,10 @@ import (
 // registry that stops responding can't stall a check.
 const lookupTimeout = 30 * time.Second
 
+// cacheVersion is part of every cache key. Change it when the way candidates
+// are chosen changes, so that results cached by older versions aren't used.
+const cacheVersion = "2"
+
 // Checker checks for updates in container registries.
 type Checker struct {
 	cacheMu   sync.Mutex
@@ -157,9 +161,40 @@ func applyTransform(tag string, transformExpr string) string {
 	return tag
 }
 
+var (
+	versionTag = regexp.MustCompile(`^(\D*)(\d+(?:\.\d+)*)(.*)$`)
+	digitRun   = regexp.MustCompile(`\d+`)
+	// preRelease matches a masked tag suffix like -rc#, -beta.# or -alpha.
+	preRelease = regexp.MustCompile(`(?i)^[-.]?(alpha|beta|rc|pre|preview)[-.]?#?$`)
+)
+
+// variant returns what a tag has around its version numbers, with digits
+// masked: "v2.10.4" has prefix "v", and "7.2.4-alpine3.19" has suffix
+// "-alpine#.#".
+func variant(tag string) (prefix, suffix string) {
+	m := versionTag.FindStringSubmatch(tag)
+	if m == nil {
+		return tag, ""
+	}
+	return m[1], digitRun.ReplaceAllString(m[3], "#")
+}
+
+// sameVariant reports whether candidate is the same kind of tag as current,
+// so that an update doesn't switch the image variant: 7.0.0-alpine only
+// updates to other -alpine tags. A pre-release such as -rc1 may also update to
+// the release.
+func sameVariant(current, candidate string) bool {
+	currentPrefix, currentSuffix := variant(current)
+	candidatePrefix, candidateSuffix := variant(candidate)
+	if currentPrefix != candidatePrefix {
+		return false
+	}
+	return candidateSuffix == currentSuffix || (candidateSuffix == "" && preRelease.MatchString(currentSuffix))
+}
+
 // GetUpdateCandidates returns the latest patch, minor, and major versions for a given image.
 func (c *Checker) GetUpdateCandidates(imageName, currentVersion string, includeRegex, excludeRegex, transformExpr string, forceRefresh bool) (UpdateCandidates, error) {
-	cacheKey := imageName + "|" + currentVersion + "|" + includeRegex + "|" + excludeRegex + "|" + transformExpr
+	cacheKey := cacheVersion + "|" + imageName + "|" + currentVersion + "|" + includeRegex + "|" + excludeRegex + "|" + transformExpr
 
 	if !forceRefresh {
 		c.cacheMu.Lock()
@@ -240,8 +275,9 @@ func (c *Checker) GetUpdateCandidates(imageName, currentVersion string, includeR
 				continue
 			}
 
-			// If custom regex matches, we should allow pre-releases if they are valid semver
-			if includeFilter == nil && v.Prerelease() != "" {
+			// Without an include regex, only consider tags like the current
+			// one, so that an update keeps the image variant, such as -alpine.
+			if includeFilter == nil && !sameVariant(transformedCurrent, transformedTag) {
 				continue
 			}
 			parsedVersions = append(parsedVersions, versionMapping{

@@ -166,6 +166,54 @@ func TestApplyTransform(t *testing.T) {
 	}
 }
 
+func TestSameVariant(t *testing.T) {
+	for _, tc := range []struct {
+		current, candidate string
+		want               bool
+	}{
+		{"7.0.0-alpine", "7.0.15-alpine", true},
+		{"7.0.0-alpine", "7.0.15", false},
+		{"7.0.0", "7.0.15-alpine", false},
+		{"7.2.4-alpine3.19", "7.2.5-alpine3.20", true},
+		{"7.2.4-alpine3.19", "7.2.5-alpine", false},
+		{"20.11.1-bookworm-slim", "20.12.0-bookworm-slim", true},
+		{"v2.10.4", "v2.10.7", true},
+		{"v2.10.4", "2.10.7", false},
+		{"16.4", "17", true},
+		{"4.0.0-ls123", "4.0.1-ls124", true},
+		{"v3.0.0-rc1", "v3.0.0-rc2", true},
+		{"v3.0.0-rc1", "v3.0.0", true},
+		{"2.0.0-beta.2", "2.0.0", true},
+		{"v3.0.0", "v3.1.0-rc1", false},
+	} {
+		if got := sameVariant(tc.current, tc.candidate); got != tc.want {
+			t.Errorf("sameVariant(%q, %q) = %v, want %v", tc.current, tc.candidate, got, tc.want)
+		}
+	}
+}
+
+func TestGetUpdateCandidatesKeepsVariant(t *testing.T) {
+	tags := []string{"7.0.0-alpine", "7.0.15-alpine", "7.0.15", "7.4.1-alpine", "7.4.1", "7.4.1-alpine3.20", "8.0.0-alpine", "8.0.0", "8.2.0-rc1-alpine"}
+	for _, tc := range []struct {
+		name, current, include string
+		want                   UpdateCandidates
+	}{
+		{"alpine stays alpine", "7.0.0-alpine", "", UpdateCandidates{Patch: "7.0.15-alpine", Minor: "7.4.1-alpine", Major: "8.0.0-alpine"}},
+		{"no suffix stays without", "7.0.0", "", UpdateCandidates{Patch: "7.0.15", Minor: "7.4.1", Major: "8.0.0"}},
+		{"include label decides", "7.0.0-alpine", `-alpine3\.\d+$`, UpdateCandidates{Minor: "7.4.1-alpine3.20"}},
+	} {
+		c := newChecker("", time.Hour)
+		fakeTags(c, tags...)
+		got, err := c.GetUpdateCandidates("redis", tc.current, tc.include, "", "", false)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got != tc.want {
+			t.Errorf("%s: got %+v, want %+v", tc.name, got, tc.want)
+		}
+	}
+}
+
 // fakeRegistry serves the tags of team/app and returns that image's name.
 // With a user, it requires those basic auth credentials. With hang, it
 // doesn't answer the tag list.
