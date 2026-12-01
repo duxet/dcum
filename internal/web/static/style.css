@@ -420,6 +420,7 @@ td.current { white-space: nowrap; }
   background: var(--text);
   color: var(--bg);
   font-weight: 500;
+  white-space: pre-line; /* save errors list one service per line */
   box-shadow: 0 8px 24px rgb(0 0 0 / 18%);
   transform: translateX(-50%);
 }

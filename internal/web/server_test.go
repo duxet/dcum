@@ -459,3 +459,21 @@ func TestDisplayURL(t *testing.T) {
 		}
 	}
 }
+
+func TestSaveErrorShowsRelativePaths(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "docker-compose.yml"), []byte("services:\n  tools:\n    image: alpine:${ALPINE_TAG:-3.19.0}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	images, err := compose.NewScanner(nil).Scan(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checker := &fakeChecker{results: map[string]registry.UpdateCandidates{"alpine:3.19.0": {Patch: "3.19.1"}}}
+	_, ts := newServer(t, defaultConfig, dir, images, checker)
+
+	code, body := do(t, ts, http.MethodPost, "/api/save", "")
+	if code != http.StatusInternalServerError || !strings.Contains(body, "can't update tools in docker-compose.yml:") {
+		t.Errorf("got %d %s, want an error naming docker-compose.yml relative to the scanned directory", code, body)
+	}
+}

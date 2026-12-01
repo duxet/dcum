@@ -15,81 +15,6 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// UpdateImages updates the docker-compose files (or .env files) with new image versions.
-func (s *Scanner) UpdateImages(images []ContainerImage) error {
-	type FileUpdate struct {
-		IsEnv      bool
-		EnvVarName string
-		Image      ContainerImage
-	}
-
-	updatesByFile := make(map[string][]FileUpdate)
-	for _, img := range images {
-		if img.NewVersion == "" {
-			continue
-		}
-
-		if img.EnvVarName != "" && img.EnvFilePath != "" {
-			updatesByFile[img.EnvFilePath] = append(updatesByFile[img.EnvFilePath], FileUpdate{
-				IsEnv:      true,
-				EnvVarName: img.EnvVarName,
-				Image:      img,
-			})
-		} else {
-			updatesByFile[img.FilePath] = append(updatesByFile[img.FilePath], FileUpdate{
-				IsEnv: false,
-				Image: img,
-			})
-		}
-	}
-
-	for filePath, updates := range updatesByFile {
-		content, err := os.ReadFile(filePath)
-		if err != nil {
-			return fmt.Errorf("reading file %s: %w", filePath, err)
-		}
-
-		strContent := string(content)
-
-		if updates[0].IsEnv {
-			seenVars := make(map[string]string)
-			for _, u := range updates {
-				if prevVal, seen := seenVars[u.EnvVarName]; seen && prevVal == u.Image.NewVersion {
-					continue
-				}
-				seenVars[u.EnvVarName] = u.Image.NewVersion
-				var updated bool
-				strContent, updated = updateEnvVar(strContent, u.EnvVarName, u.Image.NewVersion)
-				if !updated {
-					return fmt.Errorf("variable %s not found or could not be updated in %s", u.EnvVarName, filePath)
-				}
-			}
-		} else {
-			for _, u := range updates {
-				update := u.Image
-				sep := ":"
-				if strings.HasPrefix(update.CurrentVersion, "sha256:") {
-					sep = "@"
-				}
-				oldImageStr := fmt.Sprintf("%s%s%s", update.ImageName, sep, update.CurrentVersion)
-
-				newSep := ":"
-				if strings.HasPrefix(update.NewVersion, "sha256:") {
-					newSep = "@"
-				}
-				newImageStr := fmt.Sprintf("%s%s%s", update.ImageName, newSep, update.NewVersion)
-
-				strContent = strings.Replace(strContent, oldImageStr, newImageStr, -1)
-			}
-		}
-
-		if err := os.WriteFile(filePath, []byte(strContent), 0644); err != nil {
-			return fmt.Errorf("writing file %s: %w", filePath, err)
-		}
-	}
-	return nil
-}
-
 // ContainerImage represents a container image found in a compose file.
 type ContainerImage struct {
 	ServiceName    string
@@ -219,17 +144,15 @@ func isComposeFile(filename string) bool {
 
 var varRegex = regexp.MustCompile(`\$\{([a-zA-Z_][a-zA-Z0-9_]*)(?:[^}]*)?\}|\$([a-zA-Z_][a-zA-Z0-9_]*)`)
 
-func extractVars(s string) []string {
-	matches := varRegex.FindAllStringSubmatch(s, -1)
-	var vars []string
-	for _, m := range matches {
-		if m[1] != "" {
-			vars = append(vars, m[1])
-		} else if m[2] != "" {
-			vars = append(vars, m[2])
-		}
+// tagVariable returns the variable an image tag consists of, such as VERSION
+// for ${VERSION:-latest}. Setting the variable can't update a tag with more
+// in it, such as ${VERSION}-alpine.
+func tagVariable(tag string) (string, bool) {
+	m := varRegex.FindStringSubmatch(tag)
+	if m == nil || m[0] != tag {
+		return "", false
 	}
-	return vars
+	return m[1] + m[2], true
 }
 
 func hasEnvVar(envFilePath string, varName string) bool {
@@ -240,31 +163,6 @@ func hasEnvVar(envFilePath string, varName string) bool {
 	pattern := fmt.Sprintf(`(?m)^(\s*(?:export\s+)?%s\s*=)`, regexp.QuoteMeta(varName))
 	matched, _ := regexp.Match(pattern, content)
 	return matched
-}
-
-func updateEnvVar(content string, varName string, newValue string) (string, bool) {
-	lines := strings.Split(content, "\n")
-	updated := false
-
-	pattern := fmt.Sprintf(`^(\s*(?:export\s+)?%s\s*=\s*)(['"]?)(.*?)(['"]?)(\s*(?:#.*)?)$`, regexp.QuoteMeta(varName))
-	re, err := regexp.Compile(pattern)
-	if err != nil {
-		return content, false
-	}
-
-	for i, line := range lines {
-		matches := re.FindStringSubmatch(line)
-		if len(matches) == 6 {
-			openQuote := matches[2]
-			closeQuote := matches[4]
-			if openQuote == closeQuote {
-				lines[i] = fmt.Sprintf("%s%s%s%s%s", matches[1], openQuote, newValue, closeQuote, matches[5])
-				updated = true
-			}
-		}
-	}
-
-	return strings.Join(lines, "\n"), updated
 }
 
 func splitImageAndTag(imageStr string) (name string, tag string) {
@@ -404,9 +302,7 @@ func parseComposeFile(path string) ([]ContainerImage, error) {
 		if rawImage, found := rawImages[service.Name]; found && rawImage != "" {
 			_, rawTag := splitImageAndTag(rawImage)
 			if rawTag != "" {
-				vars := extractVars(rawTag)
-				if len(vars) > 0 {
-					vName := vars[0]
+				if vName, ok := tagVariable(rawTag); ok {
 					dotEnvPath := filepath.Join(filepath.Dir(path), ".env")
 					if hasEnvVar(dotEnvPath, vName) {
 						envVarName = vName

@@ -411,7 +411,8 @@ func (s *Server) handleSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := compose.NewScanner(nil).UpdateImages(s.images); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		// Show paths relative to the scanned directory, like the table does.
+		writeError(w, http.StatusInternalServerError, strings.ReplaceAll(err.Error(), s.root+string(filepath.Separator), ""))
 		return
 	}
 	// Look up the updates that are left, but don't select them: saving again
