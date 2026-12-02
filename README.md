@@ -26,7 +26,14 @@ Use `--listen` to serve it on another address:
 dcum --web --listen 0.0.0.0:9000
 ```
 
-The web UI has no authentication: anyone who can reach it can change your compose files. It only listens on localhost by default, so use `--listen` with another address only on a network you trust.
+The web UI only listens on localhost by default. Anyone who can reach it can change your compose files, so before you use `--listen` with another address, set a password with `DCUM_WEB_PASSWORD` (or `web.password` in the configuration file), which the browser then asks for:
+
+```bash
+export DCUM_WEB_PASSWORD='choose a password'
+dcum --web --listen 0.0.0.0:9000
+```
+
+Over plain HTTP the password isn't encrypted, so outside a network you trust, put dcum behind a reverse proxy with HTTPS.
 
 ## Configuration
 

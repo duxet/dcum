@@ -560,3 +560,44 @@ func TestStateReportsStaleResults(t *testing.T) {
 		}
 	}
 }
+
+func TestPasswordIsRequired(t *testing.T) {
+	cfg := &config.Config{AutoSelectMax: "major"}
+	cfg.Web.Password = "s3cret"
+	ts := httptest.NewServer(NewServer(cfg, Options{Root: "/", Checker: &fakeChecker{}}).Handler())
+	defer ts.Close()
+
+	for _, tc := range []struct {
+		name, path     string
+		user, password string
+		auth           bool
+		want           int
+	}{
+		{"no password", "/", "", "", false, http.StatusUnauthorized},
+		{"wrong password", "/api/state", "dcum", "guess", true, http.StatusUnauthorized},
+		{"right password, any user name", "/", "anyone", "s3cret", true, http.StatusOK},
+		{"API with the right password", "/api/state", "", "s3cret", true, http.StatusOK},
+	} {
+		req, err := http.NewRequest(http.MethodGet, ts.URL+tc.path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.auth {
+			req.SetBasicAuth(tc.user, tc.password)
+		}
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != tc.want {
+			t.Errorf("%s: got %d, want %d", tc.name, resp.StatusCode, tc.want)
+		}
+		if tc.want == http.StatusUnauthorized && !strings.HasPrefix(resp.Header.Get("WWW-Authenticate"), "Basic ") {
+			t.Errorf("%s: no login prompt (WWW-Authenticate %q)", tc.name, resp.Header.Get("WWW-Authenticate"))
+		}
+		if !strings.Contains(resp.Header.Get("Content-Security-Policy"), "frame-ancestors 'none'") {
+			t.Errorf("%s: the response can be framed", tc.name)
+		}
+	}
+}

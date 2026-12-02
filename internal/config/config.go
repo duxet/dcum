@@ -28,6 +28,12 @@ type Config struct {
 	UI struct {
 		ShowContainer bool `mapstructure:"show_container"`
 	} `mapstructure:"ui"`
+
+	// Web UI configuration
+	Web struct {
+		// Password, if set, is required to use the web UI.
+		Password string `mapstructure:"password"`
+	} `mapstructure:"web"`
 }
 
 // Load loads the configuration from file and environment variables.
@@ -58,6 +64,7 @@ func Load() (*Config, error) {
 	viper.SetDefault("autoselect_max", "major")
 	viper.SetDefault("cache_ttl", "1h")
 	viper.SetDefault("ui.show_container", false)
+	viper.SetDefault("web.password", "")
 
 	// Allow environment variables with DCUM_ prefix
 	// Nested keys use underscores: ui.show_container is DCUM_UI_SHOW_CONTAINER.

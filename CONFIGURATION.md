@@ -50,6 +50,9 @@ export DCUM_CACHE_TTL=0
 # Show container names
 export DCUM_UI_SHOW_CONTAINER=true
 
+# Require a password for the web UI
+export DCUM_WEB_PASSWORD='choose a password'
+
 # Run dcum
 ./dcum
 ```

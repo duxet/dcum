@@ -4,6 +4,8 @@ package web
 
 import (
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"embed"
 	"encoding/json"
 	"fmt"
@@ -52,6 +54,7 @@ type Server struct {
 	autoSelectMax ui.UpdateLevel
 	showContainer bool
 	cacheTTL      time.Duration
+	password      string
 	rescan        func() ([]compose.ContainerImage, []error, error)
 
 	mu        sync.Mutex
@@ -97,6 +100,7 @@ func NewServer(cfg *config.Config, opts Options) *Server {
 		autoSelectMax: autoSelectMax,
 		showContainer: cfg.UI.ShowContainer,
 		cacheTTL:      cfg.CacheTTL,
+		password:      cfg.Web.Password,
 		rescan:        opts.Rescan,
 		watchers:      make(map[chan struct{}]struct{}),
 	}
@@ -125,8 +129,8 @@ func (s *Server) ListenAndServe(ctx context.Context, addr string) error {
 		return err
 	}
 	fmt.Printf("Web UI running at %s (press Ctrl+C to stop)\n", displayURL(ln.Addr()))
-	if !isLoopback(ln.Addr()) {
-		fmt.Fprintln(os.Stderr, "Warning: the web UI has no authentication. Anyone who can reach it can change your compose files.")
+	if !isLoopback(ln.Addr()) && s.password == "" {
+		fmt.Fprintln(os.Stderr, "Warning: anyone who can reach the web UI can change your compose files. Set DCUM_WEB_PASSWORD to require a password.")
 	}
 	return s.Serve(ctx, ln)
 }
@@ -175,7 +179,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/check", s.handleCheck)
 	mux.HandleFunc("PUT /api/images/{id}", s.handleSelect)
 	mux.HandleFunc("POST /api/save", s.handleSave)
-	return noFraming(http.NewCrossOriginProtection().Handler(mux))
+	handler := http.NewCrossOriginProtection().Handler(mux)
+	if s.password != "" {
+		handler = requirePassword(s.password, handler)
+	}
+	return noFraming(handler)
 }
 
 // resetCheck clears the update candidates and the selection of image i and
@@ -507,6 +515,22 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 
 func writeError(w http.ResponseWriter, code int, msg string) {
 	writeJSON(w, code, map[string]string{"error": msg})
+}
+
+// requirePassword asks for the password with HTTP basic authentication,
+// which browsers show as a login prompt. Any user name is accepted.
+func requirePassword(password string, next http.Handler) http.Handler {
+	want := sha256.Sum256([]byte(password))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, given, ok := r.BasicAuth()
+		got := sha256.Sum256([]byte(given))
+		if !ok || subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
+			w.Header().Set("WWW-Authenticate", `Basic realm="dcum", charset="UTF-8"`)
+			http.Error(w, "password required", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // noFraming stops other sites from embedding the UI in a frame, where they

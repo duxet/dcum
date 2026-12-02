@@ -100,3 +100,16 @@ func TestLoadNestedSettingFromEnv(t *testing.T) {
 		t.Error("expected DCUM_UI_SHOW_CONTAINER=true to set ui.show_container")
 	}
 }
+
+func TestLoadWebPasswordFromEnv(t *testing.T) {
+	isolate(t)
+	t.Setenv("DCUM_WEB_PASSWORD", "s3cret")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.Web.Password != "s3cret" {
+		t.Errorf("expected the password from DCUM_WEB_PASSWORD, got %q", cfg.Web.Password)
+	}
+}
