@@ -115,6 +115,25 @@ func TestFailedCheckShowsTheError(t *testing.T) {
 	}
 }
 
+func TestNonVersionTagIsExplained(t *testing.T) {
+	r := NewRoot(&config.Config{AutoSelectMax: "major"})
+	r.app.SetRoot(r.pages, true)
+	r.images = []compose.ContainerImage{{ServiceName: "tools", ImageName: "alpine", CurrentVersion: "latest"}}
+	r.checkStatus[0] = CheckStateNotVersion
+	r.refreshTable()
+	if shown := screenText(t, r); !strings.Contains(shown, "not a version") || strings.Contains(shown, "check failed") {
+		t.Errorf("the table doesn't show that the tag isn't a version:\n%s", shown)
+	}
+
+	r.selectRow(1)
+	if shown := screenText(t, r); !strings.Contains(shown, "Can't check tools") || !strings.Contains(shown, "latest isn't a version number") {
+		t.Errorf("Enter on the row doesn't explain why it isn't checked:\n%s", shown)
+	}
+	if r.images[0].NewVersion != "" {
+		t.Errorf("Enter selected version %q", r.images[0].NewVersion)
+	}
+}
+
 func TestSkippedFilesAreShownAtStart(t *testing.T) {
 	r := NewRoot(&config.Config{AutoSelectMax: "major"})
 	r.app.SetRoot(r.pages, true)

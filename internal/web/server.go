@@ -8,6 +8,7 @@ import (
 	"crypto/subtle"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net"
@@ -40,6 +41,8 @@ const (
 	statusChecking = "checking"
 	statusDone     = "done"
 	statusFailed   = "failed"
+	// The tag isn't a version, like latest, so the image can't be checked.
+	statusNotVersion = "not-version"
 )
 
 // maxConcurrentChecks limits parallel registry requests, like the terminal UI.
@@ -249,6 +252,10 @@ func (s *Server) checkGroup(g ui.ImageGroup, force, autoSelect bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, i := range g.Indices {
+		if errors.Is(err, registry.ErrNotVersion) {
+			s.checks[i] = imageCheck{status: statusNotVersion}
+			continue
+		}
 		if err != nil {
 			s.checks[i] = imageCheck{status: statusFailed, err: err.Error()}
 			continue

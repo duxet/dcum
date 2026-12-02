@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -302,5 +303,22 @@ func TestListTagsTimesOut(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("lookup of a hung registry didn't time out")
+	}
+}
+
+func TestGetUpdateCandidatesNotVersion(t *testing.T) {
+	c := newChecker("", time.Hour)
+	lookups := fakeTags(c, "1.0.0", "edge")
+	for _, current := range []string{"latest", "edge", "sha256:0123"} {
+		if got, err := c.GetUpdateCandidates("alpine", current, "", "", "", false); !errors.Is(err, ErrNotVersion) {
+			t.Errorf("%s: got %+v and error %v, want ErrNotVersion", current, got, err)
+		}
+	}
+	if *lookups != 0 {
+		t.Errorf("listed tags %d times, want none", *lookups)
+	}
+	// A transform can turn a tag into a version.
+	if _, err := c.GetUpdateCandidates("alpine", "edge", "", "", "^edge$ => 0.0.0", false); err != nil {
+		t.Errorf("with a transform: got error %v, want none", err)
 	}
 }
