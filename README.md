@@ -2,6 +2,16 @@
 
 A terminal UI for managing docker-compose container image versions.
 
+## Installing
+
+Each [release](https://github.com/duxet/dcum/releases) has binaries for Linux, macOS and Windows. You can also install dcum with Go:
+
+```bash
+go install github.com/duxet/dcum/cmd/dcum@latest
+```
+
+Run `dcum --version` to see which version you have.
+
 ## Usage
 
 Run dcum to start the UI. App will automatically find all docker-compose files in the current directory and subdirectories. All found container images will be displayed in a table. For each record you will be able to pick the version you want to upgrade to. After you have selected the versions you want to upgrade to, you can apply the changes.
@@ -135,3 +145,7 @@ To run it directly:
 ```bash
 go run ./cmd/dcum
 ```
+
+### Releasing
+
+Pushing a version tag, such as `v1.0.0`, builds the binaries and publishes them as a GitHub release; see `.goreleaser.yaml`. Pull requests build them too, without publishing, to check the release still works.
