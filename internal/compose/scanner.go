@@ -30,6 +30,7 @@ type ContainerImage struct {
 	FilePath       string
 	EnvVarName     string // Name of the environment variable (e.g. GRAYLOG_VERSION) if the version is defined in a .env file
 	EnvFilePath    string // Path to the .env file containing the version definition
+	Digest         string // Digest the image is pinned to after its tag, like sha256:… in redis:7.2.4@sha256:…
 }
 
 // Scanner scans directories for docker-compose files.
@@ -176,6 +177,20 @@ func splitImageAndTag(imageStr string) (name string, tag string) {
 	return imageStr, ""
 }
 
+// splitImage splits an image into its name, tag and digest: redis, 7.2.4 and
+// sha256:… for redis:7.2.4@sha256:…. An image pinned only to a digest, like
+// redis@sha256:…, has no tag; its digest is returned as the tag instead, so
+// that it shows as the version.
+func splitImage(image string) (name, tag, digest string) {
+	name, tag = splitImageAndTag(image)
+	if name != image && image[len(name)] == '@' {
+		if n, t := splitImageAndTag(name); t != "" {
+			return n, t, tag
+		}
+	}
+	return name, tag, ""
+}
+
 func extractRawImagesFromYAML(path string) map[string]string {
 	content, err := os.ReadFile(path)
 	if err != nil {
@@ -270,7 +285,7 @@ func parseComposeFile(path string) ([]ContainerImage, error) {
 			continue
 		}
 
-		name, version := splitImageAndTag(imageName)
+		name, version, digest := splitImage(imageName)
 		if version == "" {
 			version = "latest"
 		}
@@ -278,7 +293,7 @@ func parseComposeFile(path string) ([]ContainerImage, error) {
 		// Check if the version is defined via environment variable in the original file
 		var envVarName, envFilePath string
 		if rawImage, found := rawImages[service.Name]; found && rawImage != "" {
-			_, rawTag := splitImageAndTag(rawImage)
+			_, rawTag, _ := splitImage(rawImage)
 			if rawTag != "" {
 				if vName, ok := tagVariable(rawTag); ok {
 					dotEnvPath := filepath.Join(filepath.Dir(path), ".env")
@@ -312,6 +327,7 @@ func parseComposeFile(path string) ([]ContainerImage, error) {
 			FilePath:       path,
 			EnvVarName:     envVarName,
 			EnvFilePath:    envFilePath,
+			Digest:         digest,
 		})
 	}
 

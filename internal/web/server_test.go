@@ -127,7 +127,7 @@ func TestStateKeepsScanOrderAndUsesRelativePaths(t *testing.T) {
 		{ServiceName: "app", ImageName: "traefik", CurrentVersion: "v2.10.4", FilePath: fileB,
 			EnvVarName: "TRAEFIK_VERSION", EnvFilePath: filepath.Join(root, "b", ".env")},
 		{ServiceName: "web", ImageName: "nginx", CurrentVersion: "1.25.0", FilePath: fileB},
-		{ServiceName: "db", ImageName: "postgres", CurrentVersion: "16.4", FilePath: fileA},
+		{ServiceName: "db", ImageName: "postgres", CurrentVersion: "16.4", FilePath: fileA, Digest: "sha256:0123"},
 	}
 	st := NewServer(defaultConfig, Options{Root: root, Images: images, Checker: &fakeChecker{}}).snapshot()
 
@@ -145,6 +145,9 @@ func TestStateKeepsScanOrderAndUsesRelativePaths(t *testing.T) {
 	}
 	if app := st.Images[0]; app.EnvVar != "TRAEFIK_VERSION" || filepath.ToSlash(app.EnvFile) != "b/.env" {
 		t.Errorf("got env var %q in %q, want TRAEFIK_VERSION in b/.env", app.EnvVar, app.EnvFile)
+	}
+	if db := st.Images[2]; db.Digest != "sha256:0123" || st.Images[1].Digest != "" {
+		t.Errorf("got digests %q and %q, want sha256:0123 for db only", db.Digest, st.Images[1].Digest)
 	}
 }
 
