@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -25,7 +26,7 @@ const lookupTimeout = 30 * time.Second
 
 // cacheVersion is part of every cache key. Change it when the way candidates
 // are chosen changes, so that results cached by older versions aren't used.
-const cacheVersion = "2"
+const cacheVersion = "3"
 
 // Checker checks for updates in container registries.
 type Checker struct {
@@ -192,6 +193,35 @@ func sameVariant(current, candidate string) bool {
 	return candidateSuffix == currentSuffix || (candidateSuffix == "" && preRelease.MatchString(currentSuffix))
 }
 
+// spelling returns what a tag has before its version numbers, such as v, and
+// how many numbers there are: 2 for 8.12-alpine and 3 for 8.12.0-alpine.
+func spelling(tag string) (prefix string, numbers int) {
+	m := versionTag.FindStringSubmatch(tag)
+	if m == nil {
+		return tag, 0
+	}
+	return m[1], strings.Count(m[2], ".") + 1
+}
+
+// likeness scores how closely tag is written like current, to choose between
+// tags of the same version, such as 8.12 and 8.12.0. Having as many version
+// numbers as current counts most, because it decides whether a tag is pinned
+// or floating: 7.0.0 updates to the pinned 8.12.0, and 7.2 to 8.12, which
+// moves to newer patches like 7.2 does. Keeping current's prefix, such as v,
+// counts next.
+func likeness(current, tag string) int {
+	currentPrefix, currentNumbers := spelling(current)
+	prefix, numbers := spelling(tag)
+	score := 0
+	if numbers == currentNumbers {
+		score += 2
+	}
+	if prefix == currentPrefix {
+		score++
+	}
+	return score
+}
+
 // GetUpdateCandidates returns the latest patch, minor, and major versions for a given image.
 func (c *Checker) GetUpdateCandidates(imageName, currentVersion string, includeRegex, excludeRegex, transformExpr string, forceRefresh bool) (UpdateCandidates, error) {
 	cacheKey := cacheVersion + "|" + imageName + "|" + currentVersion + "|" + includeRegex + "|" + excludeRegex + "|" + transformExpr
@@ -258,6 +288,7 @@ func (c *Checker) GetUpdateCandidates(imageName, currentVersion string, includeR
 		type versionMapping struct {
 			Original string
 			Parsed   *semver.Version
+			Likeness int // how closely Original is written like the current tag
 		}
 
 		var parsedVersions []versionMapping
@@ -283,11 +314,23 @@ func (c *Checker) GetUpdateCandidates(imageName, currentVersion string, includeR
 			parsedVersions = append(parsedVersions, versionMapping{
 				Original: tag,
 				Parsed:   v,
+				Likeness: likeness(currentVersion, tag),
 			})
 		}
 
-		sort.Slice(parsedVersions, func(i, j int) bool {
-			return parsedVersions[i].Parsed.LessThan(parsedVersions[j].Parsed)
+		// Sort by version, so that the last tag in each range is the newest.
+		// Tags of the same version, such as 8.12 and 8.12.0, are sorted by
+		// how closely they're written like the current tag, then by length,
+		// so that a longer, more specific tag wins, and finally by name, so
+		// that the result never depends on the order of the tag list.
+		sort.SliceStable(parsedVersions, func(i, j int) bool {
+			a, b := parsedVersions[i], parsedVersions[j]
+			return cmp.Or(
+				a.Parsed.Compare(b.Parsed),
+				cmp.Compare(a.Likeness, b.Likeness),
+				cmp.Compare(len(a.Original), len(b.Original)),
+				strings.Compare(a.Original, b.Original),
+			) < 0
 		})
 
 		var bestPatch, bestMinor, bestMajor versionMapping

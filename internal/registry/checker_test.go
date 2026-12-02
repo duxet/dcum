@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -210,6 +211,58 @@ func TestGetUpdateCandidatesKeepsVariant(t *testing.T) {
 		}
 		if got != tc.want {
 			t.Errorf("%s: got %+v, want %+v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// permutations returns tags in every possible order.
+func permutations(tags []string) [][]string {
+	if len(tags) <= 1 {
+		return [][]string{tags}
+	}
+	var orders [][]string
+	for i, tag := range tags {
+		for _, rest := range permutations(slices.Concat(tags[:i], tags[i+1:])) {
+			orders = append(orders, append([]string{tag}, rest...))
+		}
+	}
+	return orders
+}
+
+// Tags of the same version, such as 8.12 and 8.12.0, must give the same
+// suggestion in whatever order the registry lists them: the tag written most
+// like the current one.
+func TestGetUpdateCandidatesPrefersTagsLikeCurrent(t *testing.T) {
+	redis := []string{"7.4", "7.4.0", "8.12", "8.12.0"}
+	redisAlpine := []string{"7.4-alpine", "7.4.0-alpine", "8.12-alpine", "8.12.0-alpine"}
+	for _, tc := range []struct {
+		name, current, include, transform string
+		tags                              []string
+		want                              UpdateCandidates
+	}{
+		{"pinned stays pinned", "7.0.0", "", "", redis, UpdateCandidates{Minor: "7.4.0", Major: "8.12.0"}},
+		{"floating stays floating", "7.2", "", "", redis, UpdateCandidates{Minor: "7.4", Major: "8.12"}},
+		{"pinned alpine", "7.0.0-alpine", "", "", redisAlpine, UpdateCandidates{Minor: "7.4.0-alpine", Major: "8.12.0-alpine"}},
+		{"floating alpine", "7.2-alpine", "", "", redisAlpine, UpdateCandidates{Minor: "7.4-alpine", Major: "8.12-alpine"}},
+		{"major only", "7", "", "", []string{"8", "8.0", "8.0.0"}, UpdateCandidates{Major: "8"}},
+		{"major and minor", "7.0", "", "", []string{"8", "8.0", "8.0.0"}, UpdateCandidates{Major: "8.0"}},
+		{"otherwise the longer tag", "7", "", "", []string{"8.12", "8.12.0"}, UpdateCandidates{Major: "8.12.0"}},
+		{"keeps the v prefix", "v1.0.0", `^v?\d+\.\d+\.\d+$`, "", []string{"1.2.3", "v1.2.3"}, UpdateCandidates{Minor: "v1.2.3"}},
+		{"keeps no prefix", "1.0.0", `^v?\d+\.\d+\.\d+$`, "", []string{"1.2.3", "v1.2.3"}, UpdateCandidates{Minor: "1.2.3"}},
+		{"builds of one version", "4.0.0-ls120", "", `^(\d+\.\d+\.\d+)-ls\d+$ => $1`, []string{"4.0.1-ls99", "4.0.1-ls100", "4.0.1-ls101"}, UpdateCandidates{Patch: "4.0.1-ls101"}},
+	} {
+		for _, tags := range permutations(tc.tags) {
+			// A new checker for every order, so that nothing is cached.
+			c := newChecker("", time.Hour)
+			fakeTags(c, tags...)
+			got, err := c.GetUpdateCandidates("redis", tc.current, tc.include, "", tc.transform, false)
+			if err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			if got != tc.want {
+				t.Errorf("%s: tags listed as %v: got %+v, want %+v", tc.name, tags, got, tc.want)
+				break
+			}
 		}
 	}
 }

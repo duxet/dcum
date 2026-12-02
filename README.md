@@ -118,6 +118,8 @@ The `wud.*` labels follow the [What's Up Docker](https://getwud.github.io/wud/) 
 
 Without `wud.tag.include`, dcum only suggests tags like the current one, so an update keeps the image variant: `redis:7.0.0-alpine` only gets other `-alpine` tags, and `traefik:v2.10.4` only `v` tags. A pre-release such as `-rc1` can also update to the release. Use `wud.tag.include` to choose tags yourself.
 
+If a version has several tags, such as `8.12` and `8.12.0`, dcum suggests the one written like the current tag: `redis:7.0.0` gets the pinned `8.12.0`, and `redis:7.2` gets `8.12`, which moves to newer patches like `7.2` does.
+
 ### Limiting automatic selection
 
 After checking for updates, dcum selects the lowest available update for each service (patch, then minor, then major). Some services, like databases, need extra care for major upgrades. Set `dcum.autoselect.max` to stop dcum from selecting those automatically (or set `autoselect_max` in the configuration file to do it for all services):
