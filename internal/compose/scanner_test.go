@@ -3,6 +3,7 @@ package compose
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -26,6 +27,45 @@ func TestScanner_Scan(t *testing.T) {
 
 	if !found {
 		t.Errorf("Expected to find nginx:1.21.6, but got: %v", images)
+	}
+}
+
+func TestScanner_ScanSortsServicesByName(t *testing.T) {
+	tempDir := t.TempDir()
+
+	// compose-go keeps services in a map, so without sorting they would come
+	// back in random order. List them out of alphabetical order on purpose.
+	composeContent := `services:
+  zulu:
+    image: nginx:1.27.0
+  alpha:
+    image: redis:7.4.0
+  mike:
+    image: postgres:16.4
+  charlie:
+    image: alpine:3.20
+  yankee:
+    image: busybox:1.36
+  bravo:
+    image: traefik:v3.1
+`
+	if err := os.WriteFile(filepath.Join(tempDir, "docker-compose.yml"), []byte(composeContent), 0644); err != nil {
+		t.Fatalf("Failed to write compose file: %v", err)
+	}
+
+	s := NewScanner([]string{})
+	images, err := s.Scan(tempDir)
+	if err != nil {
+		t.Fatalf("Scan failed: %v", err)
+	}
+
+	var got []string
+	for _, img := range images {
+		got = append(got, img.ServiceName)
+	}
+	want := []string{"alpha", "bravo", "charlie", "mike", "yankee", "zulu"}
+	if !slices.Equal(got, want) {
+		t.Errorf("Expected services in order %v, got %v", want, got)
 	}
 }
 
@@ -398,5 +438,3 @@ IMMICH_VERSION=v3.2.4
 		t.Errorf("Expected IMMICH_VERSION=v3.3.0 in .env, but got:\n%s", string(updatedEnvBytes))
 	}
 }
-
-
