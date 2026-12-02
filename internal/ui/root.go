@@ -250,32 +250,6 @@ func (r *Root) startCheck(checker *registry.Checker, forceRefresh bool) {
 	go r.checkUpdates(checker, GroupImages(r.images), len(r.images), forceRefresh)
 }
 
-// refresh scans the compose files again, like Refresh in the web UI, and
-// checks all images for updates, ignoring cached results. It runs on the UI
-// goroutine.
-func (r *Root) refresh(checker *registry.Checker) {
-	r.checkingMu.Lock()
-	checking := r.isChecking
-	r.checkingMu.Unlock()
-	if checking {
-		r.showStatus("[yellow]Wait for the update check to finish.[-]")
-		return
-	}
-	if r.rescan != nil {
-		images, skipped, err := r.rescan()
-		if err != nil {
-			r.showError("Couldn't scan the compose files", relativePaths(err.Error()))
-			return
-		}
-		r.images = images
-		r.checkStatus = make(map[int]CheckState)
-		r.checkErrors = make(map[int]string)
-		r.refreshTable()
-		r.showSkipped(skipped)
-	}
-	r.startCheck(checker, true)
-}
-
 func (r *Root) checkUpdates(checker *registry.Checker, groups []ImageGroup, totalImages int, forceRefresh bool) {
 	defer func() {
 		r.checkingMu.Lock()
@@ -356,6 +330,32 @@ func (r *Root) checkUpdates(checker *registry.Checker, groups []ImageGroup, tota
 	r.app.QueueUpdateDraw(func() {
 		r.setLayout(false)
 	})
+}
+
+// refresh scans the compose files again, like Refresh in the web UI, and
+// checks all images for updates, ignoring cached results. It runs on the UI
+// goroutine.
+func (r *Root) refresh(checker *registry.Checker) {
+	r.checkingMu.Lock()
+	checking := r.isChecking
+	r.checkingMu.Unlock()
+	if checking {
+		r.showStatus("[yellow]Wait for the update check to finish.[-]")
+		return
+	}
+	if r.rescan != nil {
+		images, skipped, err := r.rescan()
+		if err != nil {
+			r.showError("Couldn't scan the compose files", relativePaths(err.Error()))
+			return
+		}
+		r.images = images
+		r.checkStatus = make(map[int]CheckState)
+		r.checkErrors = make(map[int]string)
+		r.refreshTable()
+		r.showSkipped(skipped)
+	}
+	r.startCheck(checker, true)
 }
 
 func (r *Root) updateStatusBar() {
