@@ -86,7 +86,7 @@ The `dcum.autoselect.max` label overrides it per service (see [Labels](#labels))
 
 ### Registry Cache
 
-dcum reuses the updates it found in the registries for `cache_ttl` (default `1h`), so starting it again soon after doesn't look them all up again. Refreshing (`r` in the terminal UI, Refresh in the web UI) always checks the registries. Set `cache_ttl` to a duration like `30m` or `12h`, or to `0` to check on every start.
+dcum reuses the updates it found in the registries for `cache_ttl` (default `1h`), so starting it again soon after doesn't look them all up again. Refreshing (`r` in the terminal UI, Refresh in the web UI) scans the compose files again and always checks the registries. Set `cache_ttl` to a duration like `30m` or `12h`, or to `0` to check on every start.
 
 ```yaml
 cache_ttl: 12h
