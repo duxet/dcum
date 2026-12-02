@@ -2,8 +2,10 @@ package ui
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -152,5 +154,68 @@ func TestSaveWaitsForTheCheck(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(path); string(data) != content {
 		t.Errorf("saving during a check changed the file:\n%s", data)
+	}
+}
+
+func TestSaveChecksTheSavedServicesAgain(t *testing.T) {
+	image, checker := testRegistry(t, "1.0.0", "1.0.1", "1.1.0", "2.0.0")
+	dir := t.TempDir()
+	t.Chdir(dir) // so that the table shows a short path
+	path := filepath.Join(dir, "compose.yaml")
+	content := "services:\n  api:\n    image: " + image + ":1.0.0\n  web:\n    image: " + image + ":1.0.0\n"
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+	images, err := compose.NewScanner(nil).Scan(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewRoot(&config.Config{AutoSelectMax: "major"})
+	r.images, r.checker = images, checker
+	runApp(t, r)
+	onUI(r, func() { r.startCheck(checker, false) })
+	waitForCheck(t, r)
+
+	// Save the patch update of web only.
+	onUI(r, func() {
+		r.images[0].NewVersion = ""
+		r.saveChanges()
+	})
+	waitForCheck(t, r)
+
+	var rows []string
+	var shown string
+	onUI(r, func() {
+		for i, img := range r.images {
+			rows = append(rows, fmt.Sprintf("%s %s->%q %s/%s/%s state %d", img.ServiceName, img.CurrentVersion, img.NewVersion, img.UpdatePatch, img.UpdateMinor, img.UpdateMajor, r.checkStatus[i]))
+		}
+		shown = screenText(t, r)
+	})
+	want := []string{
+		fmt.Sprintf("api 1.0.0->\"\" 1.0.1/1.1.0/2.0.0 state %d", CheckStateDone),
+		// web's other updates are still listed, but none is selected.
+		fmt.Sprintf("web 1.0.1->\"\" /1.1.0/2.0.0 state %d", CheckStateDone),
+	}
+	if !slices.Equal(rows, want) {
+		t.Errorf("got rows\n%s\nwant\n%s", strings.Join(rows, "\n"), strings.Join(want, "\n"))
+	}
+	if !strings.Contains(shown, "Saved 1 update.") || !strings.Contains(shown, "- ↑") {
+		t.Errorf("the screen doesn't show the save and the updates that are left:\n%s", shown)
+	}
+
+	// So saving again saves nothing.
+	onUI(r, func() {
+		r.saveChanges()
+		shown = screenText(t, r)
+	})
+	if !strings.Contains(shown, "No updates selected.") {
+		t.Errorf("saving again didn't say that nothing is selected:\n%s", shown)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "services:\n  api:\n    image: " + image + ":1.0.0\n  web:\n    image: " + image + ":1.0.1\n"; string(data) != want {
+		t.Errorf("compose file is\n%s\nwant\n%s", data, want)
 	}
 }

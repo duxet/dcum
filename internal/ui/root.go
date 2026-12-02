@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,6 +38,7 @@ type Root struct {
 	checkStatus      map[int]CheckState // Track status of each row
 	checkErrors      map[int]string     // Why the check of a row failed
 	config           *config.Config
+	checker          *registry.Checker
 	autoSelectMax    UpdateLevel // Default for services without the dcum.autoselect.max label
 	filterUpdates    bool
 	displayedIndices []int // Maps table row to index in images slice
@@ -126,6 +128,7 @@ func (r *Root) Render(images []compose.ContainerImage, skipped []error, checker 
 	r.images = images
 	r.checkStatus = make(map[int]CheckState)
 	r.checkErrors = make(map[int]string)
+	r.checker = checker
 
 	// Initialize displayedIndices with all images
 	r.displayedIndices = make([]int, len(r.images))
@@ -242,10 +245,12 @@ func (r *Root) startCheck(checker *registry.Checker, forceRefresh bool) {
 		return
 	}
 	r.isChecking = true
-	go r.checkUpdates(checker, GroupImages(r.images), len(r.images), forceRefresh)
+	go r.checkUpdates(checker, GroupImages(r.images), len(r.images), forceRefresh, true)
 }
 
-func (r *Root) checkUpdates(checker *registry.Checker, groups []ImageGroup, totalImages int, forceRefresh bool) {
+// checkUpdates looks up the updates of the images in groups. With
+// autoSelect, each checked image gets its default update selected.
+func (r *Root) checkUpdates(checker *registry.Checker, groups []ImageGroup, totalImages int, forceRefresh, autoSelect bool) {
 	defer func() {
 		r.checkingMu.Lock()
 		r.isChecking = false
@@ -308,6 +313,9 @@ func (r *Root) checkUpdates(checker *registry.Checker, groups []ImageGroup, tota
 					r.images[idx].UpdateMinor = candidates.Minor
 					r.images[idx].UpdateMajor = candidates.Major
 
+					if !autoSelect {
+						continue
+					}
 					maxLevel := AutoSelectMax(r.images[idx].Labels, r.autoSelectMax)
 					if v := DefaultVersion(candidates, maxLevel); v != "" {
 						r.images[idx].NewVersion = v
@@ -363,18 +371,42 @@ func (r *Root) saveChanges() {
 		r.showStatus(fmt.Sprintf("[green]Saved %d updates.[-]", saved))
 	}
 
-	// Reload/Reset UI state? modify current versions in memory?
+	var savedRows []int
 	for i, img := range r.images {
 		if img.NewVersion != "" {
 			r.images[i].CurrentVersion = img.NewVersion
 			r.images[i].NewVersion = ""
-			r.images[i].UpdatePatch = "" // Clear suggestions as they are invalid now
-			r.images[i].UpdateMinor = ""
-			r.images[i].UpdateMajor = ""
-			// In reality, we should re-scan to get fresh state, but simple update works.
+			// The updates were those of the old version.
+			r.images[i].UpdatePatch, r.images[i].UpdateMinor, r.images[i].UpdateMajor = "", "", ""
+			savedRows = append(savedRows, i)
 		}
 	}
+	r.recheck(savedRows)
 	r.refreshTable()
+}
+
+// recheck looks up the updates that are left for the images at indices,
+// like the web UI does after saving, unless a check is already running. It
+// doesn't select any of them: saving again must not apply another round of
+// upgrades. It runs on the UI goroutine.
+func (r *Root) recheck(indices []int) {
+	r.checkingMu.Lock()
+	defer r.checkingMu.Unlock()
+	if r.isChecking || r.checker == nil || len(indices) == 0 {
+		return
+	}
+	var groups []ImageGroup
+	for _, g := range GroupImages(r.images) {
+		g.Indices = slices.DeleteFunc(g.Indices, func(i int) bool { return !slices.Contains(indices, i) })
+		if len(g.Indices) > 0 {
+			groups = append(groups, g)
+		}
+	}
+	for _, i := range indices {
+		r.checkStatus[i] = CheckStatePending
+	}
+	r.isChecking = true
+	go r.checkUpdates(r.checker, groups, len(indices), false, false)
 }
 
 // selectRow cycles the selected version of a table row, or shows why
