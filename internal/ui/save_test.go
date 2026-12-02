@@ -128,3 +128,29 @@ func TestSkippedFilesAreShownAtStart(t *testing.T) {
 		t.Error("Enter didn't close the dialog shown before the table was drawn")
 	}
 }
+
+func TestSaveWaitsForTheCheck(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "docker-compose.yml")
+	content := "services:\n  web:\n    image: nginx:1.25.0\n"
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+	images, err := compose.NewScanner(nil).Scan(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewRoot(&config.Config{AutoSelectMax: "major"})
+	r.app.SetRoot(r.pages, true)
+	r.images = images
+	r.images[0].NewVersion = "1.25.5"
+	r.isChecking = true
+
+	r.saveChanges()
+	if shown := screenText(t, r); !strings.Contains(shown, "Wait for the update check to finish.") {
+		t.Errorf("the screen doesn't say why nothing was saved:\n%s", shown)
+	}
+	if data, _ := os.ReadFile(path); string(data) != content {
+		t.Errorf("saving during a check changed the file:\n%s", data)
+	}
+}

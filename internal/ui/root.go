@@ -158,7 +158,7 @@ func (r *Root) Render(images []compose.ContainerImage, skipped []error, checker 
 			return nil
 		}
 		if event.Rune() == 'r' {
-			go r.checkUpdates(checker, true)
+			r.startCheck(checker, true)
 			return nil
 		}
 		if event.Rune() == 'u' {
@@ -171,7 +171,7 @@ func (r *Root) Render(images []compose.ContainerImage, skipped []error, checker 
 	})
 
 	// Start async check
-	go r.checkUpdates(checker, false)
+	r.startCheck(checker, false)
 
 	return r.app.Run()
 }
@@ -231,25 +231,26 @@ func GroupImages(images []compose.ContainerImage) []ImageGroup {
 	return groups
 }
 
-func (r *Root) checkUpdates(checker *registry.Checker, forceRefresh bool) {
+// startCheck checks the images for updates in the background, unless a check
+// is already running. It reads the images, so it runs on the UI goroutine, or
+// before the app runs; marking the check as running here means Save sees it
+// right away.
+func (r *Root) startCheck(checker *registry.Checker, forceRefresh bool) {
 	r.checkingMu.Lock()
-	if r.isChecking {
-		r.checkingMu.Unlock()
+	defer r.checkingMu.Unlock()
+	if r.isChecking || len(r.images) == 0 {
 		return
 	}
 	r.isChecking = true
-	r.checkingMu.Unlock()
+	go r.checkUpdates(checker, GroupImages(r.images), len(r.images), forceRefresh)
+}
 
+func (r *Root) checkUpdates(checker *registry.Checker, groups []ImageGroup, totalImages int, forceRefresh bool) {
 	defer func() {
 		r.checkingMu.Lock()
 		r.isChecking = false
 		r.checkingMu.Unlock()
 	}()
-
-	totalImages := len(r.images)
-	if totalImages == 0 {
-		return
-	}
 
 	// Initialize all as pending first and show progress bar
 	r.app.QueueUpdateDraw(func() {
@@ -265,7 +266,6 @@ func (r *Root) checkUpdates(checker *registry.Checker, forceRefresh bool) {
 
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 5) // Limit concurrency to 5
-	groups := GroupImages(r.images)
 	var completedCount int32
 
 	for _, group := range groups {
@@ -332,6 +332,16 @@ func (r *Root) updateStatusBar() {
 }
 
 func (r *Root) saveChanges() {
+	// Results of a running check would overwrite the rows saved now with
+	// suggestions for their old versions.
+	r.checkingMu.Lock()
+	checking := r.isChecking
+	r.checkingMu.Unlock()
+	if checking {
+		r.showStatus("[yellow]Wait for the update check to finish.[-]")
+		return
+	}
+
 	saved := 0
 	for _, img := range r.images {
 		if img.NewVersion != "" {
