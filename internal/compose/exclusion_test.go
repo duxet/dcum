@@ -127,3 +127,31 @@ services:
 		t.Errorf("Expected at least 2 images, got %d", len(images))
 	}
 }
+
+func TestScanner_ShouldExclude(t *testing.T) {
+	for _, tc := range []struct {
+		pattern, path string
+		isDir         bool
+		want          bool
+	}{
+		{"**/node_modules/**", "node_modules", true, true},
+		{"**/node_modules/**", "web/node_modules", true, true},
+		{"**/node_modules/**", "web", true, false},
+		{"build/**", "build", true, true},
+		{"build/**", "src/build", true, false},
+		{"**/foo/bar/**", "foo/bar", true, true},
+		{"**/foo/bar/**", "foo", true, false},
+		{"**/foo/bar/**", "bar", true, false},
+		{"**/test*/**", "tests", true, true},
+		{"**/test*/**", "latest", true, false},
+		{"**/*.bak", "stack/docker-compose.yml.bak", false, true},
+		{"**/*.bak", "stack/docker-compose.yml", false, false},
+		{"**/build/", "src/build", true, true},
+		{"**/build/", "src/build", false, false},
+		{"[", "anything", true, false},
+	} {
+		if got := NewScanner([]string{tc.pattern}).shouldExclude(filepath.FromSlash(tc.path), tc.isDir); got != tc.want {
+			t.Errorf("pattern %q, path %q (dir %v): got %v, want %v", tc.pattern, tc.path, tc.isDir, got, tc.want)
+		}
+	}
+}

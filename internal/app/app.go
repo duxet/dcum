@@ -1,17 +1,28 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/duxet/dcum/internal/compose"
 	"github.com/duxet/dcum/internal/config"
 	"github.com/duxet/dcum/internal/registry"
 	"github.com/duxet/dcum/internal/ui"
+	"github.com/duxet/dcum/internal/web"
 )
 
+// Options controls how the application runs.
+type Options struct {
+	// Web serves the web UI on Listen instead of starting the terminal UI.
+	Web    bool
+	Listen string
+}
+
 // Run initializes and starts the application.
-func Run() error {
+func Run(opts Options) error {
 	// Load configuration
 	cfg, err := config.Load()
 	if err != nil {
@@ -19,7 +30,7 @@ func Run() error {
 	}
 
 	scanner := compose.NewScanner(cfg.ExcludePatterns)
-	checker := registry.NewChecker()
+	checker := registry.NewChecker(cfg.CacheTTL)
 
 	// Start scanning from current directory
 	wd, err := os.Getwd()
@@ -32,14 +43,29 @@ func Run() error {
 	if err != nil {
 		return fmt.Errorf("scan failed: %w", err)
 	}
+	skipped := scanner.Skipped()
+	for _, err := range skipped {
+		fmt.Fprintf(os.Stderr, "Skipping %v\n", err)
+	}
 
 	if len(images) == 0 {
 		fmt.Println("No docker-compose files found or no images found in them.")
+	}
+
+	if opts.Web {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		rescan := func() ([]compose.ContainerImage, []error, error) {
+			images, err := scanner.Scan(wd)
+			return images, scanner.Skipped(), err
+		}
+		server := web.NewServer(cfg, web.Options{Root: wd, Images: images, Skipped: skipped, Rescan: rescan, Checker: checker})
+		return server.ListenAndServe(ctx, opts.Listen)
 	}
 
 	appUI := ui.NewRoot(cfg)
 
 	// Start UI rendering immediately with found images
 	// We pass the checker to UI so it can run checks asynchronously
-	return appUI.Render(images, checker)
+	return appUI.Render(images, skipped, checker)
 }

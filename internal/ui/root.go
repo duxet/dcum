@@ -22,23 +22,27 @@ const (
 	CheckStatePending CheckState = iota
 	CheckStateChecking
 	CheckStateDone
+	CheckStateFailed
 )
 
 // Root represents the UI application.
 type Root struct {
 	app              *tview.Application
+	pages            *tview.Pages // the grid, and dialogs over it
 	grid             *tview.Grid
 	table            *tview.Table
 	progressBar      *tview.TextView
 	statusBar        *tview.TextView
 	images           []compose.ContainerImage
 	checkStatus      map[int]CheckState // Track status of each row
+	checkErrors      map[int]string     // Why the check of a row failed
 	config           *config.Config
 	autoSelectMax    UpdateLevel // Default for services without the dcum.autoselect.max label
 	filterUpdates    bool
 	displayedIndices []int // Maps table row to index in images slice
 	isChecking       bool
 	checkingMu       sync.Mutex
+	statusMessages   int // counts status bar messages, so an old one doesn't clear a newer one
 }
 
 // NewRoot creates a new UI application.
@@ -69,10 +73,13 @@ func NewRoot(cfg *config.Config) *Root {
 
 	r := &Root{
 		app:              app,
+		pages:            tview.NewPages().AddPage(mainPage, grid, true, true),
 		grid:             grid,
 		table:            table,
 		progressBar:      progressBar,
 		statusBar:        statusBar,
+		checkStatus:      make(map[int]CheckState),
+		checkErrors:      make(map[int]string),
 		config:           cfg,
 		autoSelectMax:    autoSelectMax,
 		displayedIndices: []int{},
@@ -93,7 +100,9 @@ func (r *Root) setLayout(showProgress bool) {
 		r.grid.AddItem(r.table, 0, 0, 1, 1, 0, 0, true)
 		r.grid.AddItem(r.statusBar, 1, 0, 1, 1, 0, 0, false)
 	}
-	r.app.SetFocus(r.table)
+	if !r.dialogOpen() {
+		r.app.SetFocus(r.table)
+	}
 }
 
 func (r *Root) updateProgressBar(current, total int) {
@@ -111,9 +120,12 @@ func (r *Root) updateProgressBar(current, total int) {
 }
 
 // Render displays the list of container images in the table.
-func (r *Root) Render(images []compose.ContainerImage, checker *registry.Checker) error {
+// Render shows images and starts checking them for updates. skipped lists
+// the compose files that couldn't be read.
+func (r *Root) Render(images []compose.ContainerImage, skipped []error, checker *registry.Checker) error {
 	r.images = images
 	r.checkStatus = make(map[int]CheckState)
+	r.checkErrors = make(map[int]string)
 
 	// Initialize displayedIndices with all images
 	r.displayedIndices = make([]int, len(r.images))
@@ -126,16 +138,17 @@ func (r *Root) Render(images []compose.ContainerImage, checker *registry.Checker
 	r.updateStatusBar()
 
 	r.table.SetSelectedFunc(func(row, column int) {
-		if row > 0 && row <= len(r.displayedIndices) {
-			r.cycleVersion(r.displayedIndices[row-1])
-			r.refreshTable()
-		}
+		r.selectRow(row)
 	})
 
-	r.app.SetRoot(r.grid, true).EnableMouse(true)
+	r.app.SetRoot(r.pages, true).EnableMouse(true)
+	r.showSkipped(skipped)
 
 	// Add 'q' to quit, 's' to save, 'r' to refresh
 	r.app.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
+		if r.dialogOpen() {
+			return event // the dialog handles its keys
+		}
 		if event.Rune() == 'q' {
 			r.app.Stop()
 			return nil
@@ -145,7 +158,7 @@ func (r *Root) Render(images []compose.ContainerImage, checker *registry.Checker
 			return nil
 		}
 		if event.Rune() == 'r' {
-			go r.checkUpdates(checker, true)
+			r.startCheck(checker, true)
 			return nil
 		}
 		if event.Rune() == 'u' {
@@ -158,7 +171,7 @@ func (r *Root) Render(images []compose.ContainerImage, checker *registry.Checker
 	})
 
 	// Start async check
-	go r.checkUpdates(checker, false)
+	r.startCheck(checker, false)
 
 	return r.app.Run()
 }
@@ -218,25 +231,26 @@ func GroupImages(images []compose.ContainerImage) []ImageGroup {
 	return groups
 }
 
-func (r *Root) checkUpdates(checker *registry.Checker, forceRefresh bool) {
+// startCheck checks the images for updates in the background, unless a check
+// is already running. It reads the images, so it runs on the UI goroutine, or
+// before the app runs; marking the check as running here means Save sees it
+// right away.
+func (r *Root) startCheck(checker *registry.Checker, forceRefresh bool) {
 	r.checkingMu.Lock()
-	if r.isChecking {
-		r.checkingMu.Unlock()
+	defer r.checkingMu.Unlock()
+	if r.isChecking || len(r.images) == 0 {
 		return
 	}
 	r.isChecking = true
-	r.checkingMu.Unlock()
+	go r.checkUpdates(checker, GroupImages(r.images), len(r.images), forceRefresh)
+}
 
+func (r *Root) checkUpdates(checker *registry.Checker, groups []ImageGroup, totalImages int, forceRefresh bool) {
 	defer func() {
 		r.checkingMu.Lock()
 		r.isChecking = false
 		r.checkingMu.Unlock()
 	}()
-
-	totalImages := len(r.images)
-	if totalImages == 0 {
-		return
-	}
 
 	// Initialize all as pending first and show progress bar
 	r.app.QueueUpdateDraw(func() {
@@ -252,7 +266,6 @@ func (r *Root) checkUpdates(checker *registry.Checker, forceRefresh bool) {
 
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 5) // Limit concurrency to 5
-	groups := GroupImages(r.images)
 	var completedCount int32
 
 	for _, group := range groups {
@@ -284,16 +297,20 @@ func (r *Root) checkUpdates(checker *registry.Checker, forceRefresh bool) {
 			// Update image data in main thread safe way
 			r.app.QueueUpdateDraw(func() {
 				for _, idx := range g.Indices {
+					if err != nil {
+						r.checkStatus[idx] = CheckStateFailed
+						r.checkErrors[idx] = err.Error()
+						continue
+					}
 					r.checkStatus[idx] = CheckStateDone
-					if err == nil {
-						r.images[idx].UpdatePatch = candidates.Patch
-						r.images[idx].UpdateMinor = candidates.Minor
-						r.images[idx].UpdateMajor = candidates.Major
+					delete(r.checkErrors, idx)
+					r.images[idx].UpdatePatch = candidates.Patch
+					r.images[idx].UpdateMinor = candidates.Minor
+					r.images[idx].UpdateMajor = candidates.Major
 
-						maxLevel := AutoSelectMax(r.images[idx].Labels, r.autoSelectMax)
-						if v := DefaultVersion(candidates, maxLevel); v != "" {
-							r.images[idx].NewVersion = v
-						}
+					maxLevel := AutoSelectMax(r.images[idx].Labels, r.autoSelectMax)
+					if v := DefaultVersion(candidates, maxLevel); v != "" {
+						r.images[idx].NewVersion = v
 					}
 				}
 				r.updateProgressBar(int(completed), totalImages)
@@ -315,16 +332,36 @@ func (r *Root) updateStatusBar() {
 }
 
 func (r *Root) saveChanges() {
-	scanner := compose.NewScanner([]string{}) // No exclusion needed for saving
-	if err := scanner.UpdateImages(r.images); err != nil {
-		// Show error modal (simplification: just print to stderr for now or panic?)
-		// To show in TUI needs a valid modal primitive.
-		// Let's print to stdout/stderr which might mess selection but at least logic runs.
-		// Better: Change title of table to show error?
-		r.table.SetTitle(fmt.Sprintf("Error saving: %v", err))
+	// Results of a running check would overwrite the rows saved now with
+	// suggestions for their old versions.
+	r.checkingMu.Lock()
+	checking := r.isChecking
+	r.checkingMu.Unlock()
+	if checking {
+		r.showStatus("[yellow]Wait for the update check to finish.[-]")
 		return
 	}
-	r.table.SetTitle("Changes saved successfully!")
+
+	saved := 0
+	for _, img := range r.images {
+		if img.NewVersion != "" {
+			saved++
+		}
+	}
+	if saved == 0 {
+		r.showStatus("[yellow]No updates selected.[-]")
+		return
+	}
+	scanner := compose.NewScanner([]string{}) // No exclusion needed for saving
+	if err := scanner.UpdateImages(r.images); err != nil {
+		r.showError("Nothing was saved", relativePaths(err.Error()))
+		return
+	}
+	if saved == 1 {
+		r.showStatus("[green]Saved 1 update.[-]")
+	} else {
+		r.showStatus(fmt.Sprintf("[green]Saved %d updates.[-]", saved))
+	}
 
 	// Reload/Reset UI state? modify current versions in memory?
 	for i, img := range r.images {
@@ -338,6 +375,98 @@ func (r *Root) saveChanges() {
 		}
 	}
 	r.refreshTable()
+}
+
+// selectRow cycles the selected version of a table row, or shows why
+// checking it failed.
+func (r *Root) selectRow(row int) {
+	if row <= 0 || row > len(r.displayedIndices) {
+		return
+	}
+	idx := r.displayedIndices[row-1]
+	if r.checkStatus[idx] == CheckStateFailed {
+		r.showError("Couldn't check "+r.images[idx].ServiceName, r.checkErrors[idx])
+		return
+	}
+	r.cycleVersion(idx)
+	r.refreshTable()
+}
+
+// showSkipped lists the compose files that couldn't be read, if any.
+func (r *Root) showSkipped(skipped []error) {
+	if len(skipped) == 0 {
+		return
+	}
+	lines := make([]string, len(skipped))
+	for i, err := range skipped {
+		lines[i] = relativePaths(err.Error())
+	}
+	title := "1 compose file couldn't be read"
+	if len(skipped) > 1 {
+		title = fmt.Sprintf("%d compose files couldn't be read", len(skipped))
+	}
+	r.showError(title, strings.Join(lines, "\n\n"))
+}
+
+// relativePaths shortens the paths in a message to be relative to the
+// current directory, like the table shows them.
+func relativePaths(message string) string {
+	if wd, err := filepath.Abs("."); err == nil {
+		return strings.ReplaceAll(message, wd+string(filepath.Separator), "")
+	}
+	return message
+}
+
+// mainPage is the name of the page with the table.
+const mainPage = "main"
+
+func (r *Root) dialogOpen() bool {
+	name, _ := r.pages.GetFrontPage()
+	return name != mainPage
+}
+
+// showStatus shows a message in the status bar for a few seconds, then the
+// key help again.
+func (r *Root) showStatus(message string) {
+	r.statusMessages++
+	shown := r.statusMessages
+	r.statusBar.SetText(message)
+	time.AfterFunc(5*time.Second, func() {
+		r.app.QueueUpdateDraw(func() {
+			if r.statusMessages == shown {
+				r.updateStatusBar()
+			}
+		})
+	})
+}
+
+// showError shows a message in a dialog over the table until Enter or Esc is
+// pressed.
+func (r *Root) showError(title, message string) {
+	const width = 80
+	lines := len(tview.WordWrap(message, width-6)) + 2
+	text := tview.NewTextView().
+		SetDynamicColors(true).
+		SetText(tview.Escape(message) + "\n\n[gray]Press Enter to close.[-]")
+	text.SetBorder(true).
+		SetTitle(" "+title+" ").
+		SetBorderPadding(1, 1, 2, 2)
+	text.SetDoneFunc(func(tcell.Key) {
+		r.pages.RemovePage("error")
+		r.app.SetFocus(r.table)
+	})
+	// Before the table is first drawn, setting the focus doesn't take it
+	// away from the table, which would then keep getting the keys.
+	r.table.Blur()
+	dialog := tview.NewFlex().
+		AddItem(nil, 0, 1, false).
+		AddItem(tview.NewFlex().SetDirection(tview.FlexRow).
+			AddItem(nil, 0, 1, false).
+			AddItem(text, min(lines+4, 24), 0, true).
+			AddItem(nil, 0, 1, false), width, 0, true).
+		AddItem(nil, 0, 1, false)
+	r.pages.AddPage("error", dialog, true, true)
+	r.app.SetFocus(text)
 }
 
 func (r *Root) cycleVersion(index int) {
@@ -455,6 +584,9 @@ func (r *Root) refreshTable() {
 		} else if state == CheckStateChecking {
 			newVerText = "checking..."
 			newVerColor = tcell.ColorYellow
+		} else if state == CheckStateFailed {
+			newVerText = "check failed"
+			newVerColor = tcell.ColorRed
 		} else {
 			// CheckStateDone
 			if newVerText == "" {

@@ -2,6 +2,7 @@ package config
 
 import (
 	"testing"
+	"time"
 
 	"github.com/spf13/viper"
 )
@@ -45,5 +46,70 @@ func TestLoadAutoSelectMaxInvalid(t *testing.T) {
 
 	if _, err := Load(); err == nil {
 		t.Fatal("expected error for invalid autoselect_max")
+	}
+}
+
+func TestLoadCacheTTL(t *testing.T) {
+	for _, tc := range []struct {
+		env  string // DCUM_CACHE_TTL; empty values are ignored
+		want time.Duration
+	}{
+		{"", time.Hour},
+		{" 12h ", 12 * time.Hour},
+		{"90m", 90 * time.Minute},
+		{"0", 0},
+	} {
+		t.Run(tc.env, func(t *testing.T) {
+			isolate(t)
+			t.Setenv("DCUM_CACHE_TTL", tc.env)
+
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if cfg.CacheTTL != tc.want {
+				t.Errorf("expected %v, got %v", tc.want, cfg.CacheTTL)
+			}
+		})
+	}
+}
+
+func TestLoadCacheTTLInvalid(t *testing.T) {
+	// A number without a unit is rejected rather than read as nanoseconds.
+	for _, env := range []string{"3600", "-5m", "soon"} {
+		t.Run(env, func(t *testing.T) {
+			isolate(t)
+			t.Setenv("DCUM_CACHE_TTL", env)
+
+			if _, err := Load(); err == nil {
+				t.Errorf("expected error for cache_ttl %q", env)
+			}
+		})
+	}
+}
+
+func TestLoadNestedSettingFromEnv(t *testing.T) {
+	isolate(t)
+	t.Setenv("DCUM_UI_SHOW_CONTAINER", "true")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !cfg.UI.ShowContainer {
+		t.Error("expected DCUM_UI_SHOW_CONTAINER=true to set ui.show_container")
+	}
+}
+
+func TestLoadWebPasswordFromEnv(t *testing.T) {
+	isolate(t)
+	t.Setenv("DCUM_WEB_PASSWORD", "s3cret")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.Web.Password != "s3cret" {
+		t.Errorf("expected the password from DCUM_WEB_PASSWORD, got %q", cfg.Web.Password)
 	}
 }

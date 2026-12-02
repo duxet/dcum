@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/spf13/viper"
 )
@@ -19,10 +20,20 @@ type Config struct {
 	// overrides it per service.
 	AutoSelectMax string `mapstructure:"autoselect_max"`
 
+	// CacheTTL is how long update candidates found in the registries are
+	// reused before they are looked up again. Set from cache_ttl.
+	CacheTTL time.Duration `mapstructure:"-"`
+
 	// UI configuration
 	UI struct {
 		ShowContainer bool `mapstructure:"show_container"`
 	} `mapstructure:"ui"`
+
+	// Web UI configuration
+	Web struct {
+		// Password, if set, is required to use the web UI.
+		Password string `mapstructure:"password"`
+	} `mapstructure:"web"`
 }
 
 // Load loads the configuration from file and environment variables.
@@ -51,10 +62,14 @@ func Load() (*Config, error) {
 		"**/vendor/**",
 	})
 	viper.SetDefault("autoselect_max", "major")
+	viper.SetDefault("cache_ttl", "1h")
 	viper.SetDefault("ui.show_container", false)
+	viper.SetDefault("web.password", "")
 
 	// Allow environment variables with DCUM_ prefix
+	// Nested keys use underscores: ui.show_container is DCUM_UI_SHOW_CONTAINER.
 	viper.SetEnvPrefix("DCUM")
+	viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	viper.AutomaticEnv()
 
 	// Read config file (it's OK if it doesn't exist)
@@ -75,6 +90,14 @@ func Load() (*Config, error) {
 	case "patch", "minor", "major":
 	default:
 		return nil, fmt.Errorf("invalid autoselect_max %q: must be patch, minor or major", cfg.AutoSelectMax)
+	}
+
+	// Parsed here rather than by Unmarshal, which would read a bare number
+	// like 3600 as nanoseconds.
+	cacheTTL := strings.TrimSpace(viper.GetString("cache_ttl"))
+	cfg.CacheTTL, err = time.ParseDuration(cacheTTL)
+	if err != nil || cfg.CacheTTL < 0 {
+		return nil, fmt.Errorf("invalid cache_ttl %q: must be a duration like 30m or 12h, or 0", cacheTTL)
 	}
 
 	return &cfg, nil

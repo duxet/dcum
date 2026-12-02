@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -12,17 +13,47 @@ import (
 	"time"
 
 	"github.com/Masterminds/semver/v3"
+	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"golang.org/x/sync/singleflight"
 )
+
+// lookupTimeout limits how long listing the tags of an image may take, so a
+// registry that stops responding can't stall a check.
+const lookupTimeout = 30 * time.Second
+
+// cacheVersion is part of every cache key. Change it when the way candidates
+// are chosen changes, so that results cached by older versions aren't used.
+const cacheVersion = "2"
 
 // Checker checks for updates in container registries.
 type Checker struct {
 	cacheMu   sync.Mutex
 	cache     map[string]CachedCandidates
 	cachePath string
+	cacheTTL  time.Duration
 	sf        singleflight.Group
+	timeout   time.Duration
+	listTags  func(context.Context, name.Repository) ([]string, error)
+}
+
+// dockerKeychain finds registry credentials like docker pull does, in the
+// Docker config file and its credential helpers. If they can't be read, for
+// example because a configured helper isn't installed, lookups go ahead
+// anonymously, which works for public images.
+type dockerKeychain struct{}
+
+func (dockerKeychain) Resolve(target authn.Resource) (authn.Authenticator, error) {
+	auth, err := authn.DefaultKeychain.Resolve(target)
+	if err != nil {
+		return authn.Anonymous, nil
+	}
+	return auth, nil
+}
+
+func listTags(ctx context.Context, repo name.Repository) ([]string, error) {
+	return remote.List(repo, remote.WithContext(ctx), remote.WithAuthFromKeychain(dockerKeychain{}))
 }
 
 type CachedCandidates struct {
@@ -30,20 +61,37 @@ type CachedCandidates struct {
 	Timestamp  time.Time
 }
 
-func NewChecker() *Checker {
-	c := &Checker{
-		cache: make(map[string]CachedCandidates),
-	}
-
+// NewChecker returns a checker that saves the update candidates it finds in
+// the user's cache directory and reuses them for cacheTTL.
+func NewChecker(cacheTTL time.Duration) *Checker {
+	cachePath := ""
 	if cacheDir, err := os.UserCacheDir(); err == nil {
 		dcumCacheDir := filepath.Join(cacheDir, "dcum")
 		if err := os.MkdirAll(dcumCacheDir, 0755); err == nil {
-			c.cachePath = filepath.Join(dcumCacheDir, "registry_cache.json")
-			c.loadCache()
+			cachePath = filepath.Join(dcumCacheDir, "registry_cache.json")
 		}
 	}
+	return newChecker(cachePath, cacheTTL)
+}
 
+// newChecker returns a checker that caches candidates in cachePath, or only
+// in memory if cachePath is empty.
+func newChecker(cachePath string, cacheTTL time.Duration) *Checker {
+	c := &Checker{
+		cache:     make(map[string]CachedCandidates),
+		cachePath: cachePath,
+		cacheTTL:  cacheTTL,
+		timeout:   lookupTimeout,
+		listTags:  listTags,
+	}
+	c.loadCache()
 	return c
+}
+
+// fresh reports whether a cache entry was stored less than cacheTTL ago.
+func (c *Checker) fresh(entry CachedCandidates) bool {
+	age := time.Since(entry.Timestamp)
+	return age >= 0 && age < c.cacheTTL
 }
 
 func (c *Checker) loadCache() {
@@ -55,7 +103,7 @@ func (c *Checker) loadCache() {
 		return // Ignore error, start fresh
 	}
 	var loaded map[string]CachedCandidates
-	if err := json.Unmarshal(data, &loaded); err == nil {
+	if err := json.Unmarshal(data, &loaded); err == nil && loaded != nil {
 		c.cache = loaded
 	}
 }
@@ -67,6 +115,12 @@ func (c *Checker) saveCache() {
 	c.cacheMu.Lock()
 	defer c.cacheMu.Unlock()
 
+	// Drop expired entries so that the file doesn't keep growing.
+	for key, entry := range c.cache {
+		if !c.fresh(entry) {
+			delete(c.cache, key)
+		}
+	}
 	data, err := json.MarshalIndent(c.cache, "", "  ")
 	if err == nil {
 		_ = os.WriteFile(c.cachePath, data, 0644)
@@ -107,13 +161,44 @@ func applyTransform(tag string, transformExpr string) string {
 	return tag
 }
 
+var (
+	versionTag = regexp.MustCompile(`^(\D*)(\d+(?:\.\d+)*)(.*)$`)
+	digitRun   = regexp.MustCompile(`\d+`)
+	// preRelease matches a masked tag suffix like -rc#, -beta.# or -alpha.
+	preRelease = regexp.MustCompile(`(?i)^[-.]?(alpha|beta|rc|pre|preview)[-.]?#?$`)
+)
+
+// variant returns what a tag has around its version numbers, with digits
+// masked: "v2.10.4" has prefix "v", and "7.2.4-alpine3.19" has suffix
+// "-alpine#.#".
+func variant(tag string) (prefix, suffix string) {
+	m := versionTag.FindStringSubmatch(tag)
+	if m == nil {
+		return tag, ""
+	}
+	return m[1], digitRun.ReplaceAllString(m[3], "#")
+}
+
+// sameVariant reports whether candidate is the same kind of tag as current,
+// so that an update doesn't switch the image variant: 7.0.0-alpine only
+// updates to other -alpine tags. A pre-release such as -rc1 may also update to
+// the release.
+func sameVariant(current, candidate string) bool {
+	currentPrefix, currentSuffix := variant(current)
+	candidatePrefix, candidateSuffix := variant(candidate)
+	if currentPrefix != candidatePrefix {
+		return false
+	}
+	return candidateSuffix == currentSuffix || (candidateSuffix == "" && preRelease.MatchString(currentSuffix))
+}
+
 // GetUpdateCandidates returns the latest patch, minor, and major versions for a given image.
 func (c *Checker) GetUpdateCandidates(imageName, currentVersion string, includeRegex, excludeRegex, transformExpr string, forceRefresh bool) (UpdateCandidates, error) {
-	cacheKey := imageName + "|" + currentVersion + "|" + includeRegex + "|" + excludeRegex + "|" + transformExpr
+	cacheKey := cacheVersion + "|" + imageName + "|" + currentVersion + "|" + includeRegex + "|" + excludeRegex + "|" + transformExpr
 
 	if !forceRefresh {
 		c.cacheMu.Lock()
-		if val, ok := c.cache[cacheKey]; ok {
+		if val, ok := c.cache[cacheKey]; ok && c.fresh(val) {
 			c.cacheMu.Unlock()
 			return val.Candidates, nil
 		}
@@ -123,7 +208,7 @@ func (c *Checker) GetUpdateCandidates(imageName, currentVersion string, includeR
 	val, err, _ := c.sf.Do(cacheKey, func() (interface{}, error) {
 		if !forceRefresh {
 			c.cacheMu.Lock()
-			if val, ok := c.cache[cacheKey]; ok {
+			if val, ok := c.cache[cacheKey]; ok && c.fresh(val) {
 				c.cacheMu.Unlock()
 				return val.Candidates, nil
 			}
@@ -145,7 +230,9 @@ func (c *Checker) GetUpdateCandidates(imageName, currentVersion string, includeR
 		}
 
 		// Fetch tags
-		tags, err := remote.List(repo)
+		ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
+		defer cancel()
+		tags, err := c.listTags(ctx, repo)
 		if err != nil {
 			return candidates, fmt.Errorf("listing tags: %w", err)
 		}
@@ -188,8 +275,9 @@ func (c *Checker) GetUpdateCandidates(imageName, currentVersion string, includeR
 				continue
 			}
 
-			// If custom regex matches, we should allow pre-releases if they are valid semver
-			if includeFilter == nil && v.Prerelease() != "" {
+			// Without an include regex, only consider tags like the current
+			// one, so that an update keeps the image variant, such as -alpine.
+			if includeFilter == nil && !sameVariant(transformedCurrent, transformedTag) {
 				continue
 			}
 			parsedVersions = append(parsedVersions, versionMapping{

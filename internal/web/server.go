@@ -1,0 +1,579 @@
+// Package web serves the update table in a browser, as an alternative to the
+// terminal UI.
+package web
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"embed"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/duxet/dcum/internal/compose"
+	"github.com/duxet/dcum/internal/config"
+	"github.com/duxet/dcum/internal/registry"
+	"github.com/duxet/dcum/internal/ui"
+)
+
+//go:embed static
+var static embed.FS
+
+// UpdateChecker looks up newer tags of an image. *registry.Checker implements it.
+type UpdateChecker interface {
+	GetUpdateCandidates(imageName, currentVersion, includeRegex, excludeRegex, transformExpr string, forceRefresh bool) (registry.UpdateCandidates, error)
+}
+
+// Check status of an image, as reported to the browser.
+const (
+	statusPending  = "pending"
+	statusChecking = "checking"
+	statusDone     = "done"
+	statusFailed   = "failed"
+)
+
+// maxConcurrentChecks limits parallel registry requests, like the terminal UI.
+const maxConcurrentChecks = 5
+
+// Server holds the scanned images and the selected updates. Browsers receive
+// the state as a stream of server-sent events and change it through a small
+// JSON API.
+type Server struct {
+	root          string
+	checker       UpdateChecker
+	autoSelectMax ui.UpdateLevel
+	showContainer bool
+	cacheTTL      time.Duration
+	password      string
+	rescan        func() ([]compose.ContainerImage, []error, error)
+
+	mu        sync.Mutex
+	images    []compose.ContainerImage
+	skipped   []string     // compose files that couldn't be read, and why
+	checks    []imageCheck // indexed like images
+	checking  bool
+	checkedAt time.Time // when the last check of all images started
+	done      int       // images checked in the current or last check
+	total     int       // images in the current or last check
+	watchers  map[chan struct{}]struct{}
+}
+
+type imageCheck struct {
+	status string
+	err    string
+}
+
+// Options are what a Server serves.
+type Options struct {
+	// Root is the directory that was scanned. Paths are shown relative to it.
+	Root string
+	// Images are the images found in the compose files.
+	Images []compose.ContainerImage
+	// Skipped has an error for each compose file that couldn't be read.
+	Skipped []error
+	// Rescan, if set, scans the compose files again on Refresh and returns
+	// what Images and Skipped would be.
+	Rescan func() ([]compose.ContainerImage, []error, error)
+	// Checker looks up updates.
+	Checker UpdateChecker
+}
+
+// NewServer returns a server for the images in opts.
+func NewServer(cfg *config.Config, opts Options) *Server {
+	autoSelectMax, ok := ui.ParseUpdateLevel(cfg.AutoSelectMax)
+	if !ok {
+		autoSelectMax = ui.UpdateLevelMajor
+	}
+	s := &Server{
+		root:          opts.Root,
+		checker:       opts.Checker,
+		autoSelectMax: autoSelectMax,
+		showContainer: cfg.UI.ShowContainer,
+		cacheTTL:      cfg.CacheTTL,
+		password:      cfg.Web.Password,
+		rescan:        opts.Rescan,
+		watchers:      make(map[chan struct{}]struct{}),
+	}
+	s.setImages(opts.Images, opts.Skipped)
+	return s
+}
+
+// setImages replaces the images and the unreadable compose files with those
+// of a scan, all to be checked. The caller must hold s.mu, unless s is new.
+func (s *Server) setImages(images []compose.ContainerImage, skipped []error) {
+	s.images = slices.Clone(images)
+	s.checks = make([]imageCheck, len(images))
+	for i := range s.checks {
+		s.checks[i].status = statusPending
+	}
+	s.skipped = make([]string, len(skipped))
+	for i, err := range skipped {
+		s.skipped[i] = s.relativePaths(err.Error())
+	}
+}
+
+// ListenAndServe listens on addr and serves the UI until ctx is canceled.
+func (s *Server) ListenAndServe(ctx context.Context, addr string) error {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Web UI running at %s (press Ctrl+C to stop)\n", displayURL(ln.Addr()))
+	if !isLoopback(ln.Addr()) && s.password == "" {
+		fmt.Fprintln(os.Stderr, "Warning: anyone who can reach the web UI can change your compose files. Set DCUM_WEB_PASSWORD to require a password.")
+	}
+	return s.Serve(ctx, ln)
+}
+
+// Serve starts checking for updates and serves the UI on ln until ctx is
+// canceled.
+func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+	s.mu.Lock()
+	s.checkedAt = time.Now()
+	s.startCheck(false, true)
+	s.mu.Unlock()
+
+	handler := s.Handler()
+	if isLoopback(ln.Addr()) {
+		handler = localhostOnly(handler)
+	}
+	srv := &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		// Request contexts end with ctx, which closes the event streams so
+		// that Shutdown doesn't wait for them.
+		BaseContext: func(net.Listener) context.Context { return ctx },
+	}
+	errc := make(chan error, 1)
+	go func() { errc <- srv.Serve(ln) }()
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+	}
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return srv.Shutdown(shutdownCtx)
+}
+
+// Handler returns the handler for the UI and its API.
+func (s *Server) Handler() http.Handler {
+	files, err := fs.Sub(static, "static")
+	if err != nil {
+		panic(err) // the directory is embedded at build time
+	}
+	mux := http.NewServeMux()
+	mux.Handle("GET /", http.FileServerFS(files))
+	mux.HandleFunc("GET /api/state", s.handleState)
+	mux.HandleFunc("GET /api/events", s.handleEvents)
+	mux.HandleFunc("POST /api/check", s.handleCheck)
+	mux.HandleFunc("PUT /api/images/{id}", s.handleSelect)
+	mux.HandleFunc("POST /api/save", s.handleSave)
+	handler := http.NewCrossOriginProtection().Handler(mux)
+	if s.password != "" {
+		handler = requirePassword(s.password, handler)
+	}
+	return noFraming(handler)
+}
+
+// resetCheck clears the update candidates and the selection of image i and
+// queues it for the next check. The caller must hold s.mu.
+func (s *Server) resetCheck(i int) {
+	img := &s.images[i]
+	img.NewVersion, img.UpdatePatch, img.UpdateMinor, img.UpdateMajor = "", "", "", ""
+	s.checks[i] = imageCheck{status: statusPending}
+}
+
+// startCheck looks up updates of the pending images in the background. With
+// autoSelect, each checked image gets its default update selected, like on
+// startup. The caller must hold s.mu, and no check may be running.
+func (s *Server) startCheck(force, autoSelect bool) {
+	var groups []ui.ImageGroup
+	total := 0
+	for _, g := range ui.GroupImages(s.images) {
+		g.Indices = slices.DeleteFunc(g.Indices, func(i int) bool { return s.checks[i].status != statusPending })
+		if len(g.Indices) > 0 {
+			groups = append(groups, g)
+			total += len(g.Indices)
+		}
+	}
+	if len(groups) == 0 {
+		return
+	}
+	s.checking = true
+	s.done, s.total = 0, total
+	s.notify()
+
+	go func() {
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, maxConcurrentChecks)
+		for _, g := range groups {
+			wg.Go(func() {
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				s.checkGroup(g, force, autoSelect)
+			})
+		}
+		wg.Wait()
+
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.checking = false
+		s.notify()
+	}()
+}
+
+// checkGroup looks up updates once for images that share the same image,
+// version and tag labels.
+func (s *Server) checkGroup(g ui.ImageGroup, force, autoSelect bool) {
+	s.mu.Lock()
+	for _, i := range g.Indices {
+		s.checks[i].status = statusChecking
+	}
+	s.notify()
+	s.mu.Unlock()
+
+	k := g.Key
+	candidates, err := s.checker.GetUpdateCandidates(k.ImageName, k.CurrentVersion, k.IncludeRegex, k.ExcludeRegex, k.TransformExpr, force)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, i := range g.Indices {
+		if err != nil {
+			s.checks[i] = imageCheck{status: statusFailed, err: err.Error()}
+			continue
+		}
+		img := &s.images[i]
+		img.UpdatePatch, img.UpdateMinor, img.UpdateMajor = candidates.Patch, candidates.Minor, candidates.Major
+		if autoSelect {
+			img.NewVersion = ui.DefaultVersion(candidates, ui.AutoSelectMax(img.Labels, s.autoSelectMax))
+		}
+		s.checks[i] = imageCheck{status: statusDone}
+	}
+	s.done += len(g.Indices)
+	s.notify()
+}
+
+// notify wakes up the event streams. The caller must hold s.mu.
+func (s *Server) notify() {
+	for ch := range s.watchers {
+		select {
+		case ch <- struct{}{}:
+		default: // a wake-up is already pending
+		}
+	}
+}
+
+// state is what the browser renders.
+type state struct {
+	Root          string       `json:"root"`
+	ShowContainer bool         `json:"showContainer"`
+	Skipped       []string     `json:"skipped"`
+	Checking      bool         `json:"checking"`
+	CheckedAgo    int          `json:"checkedAgo"` // seconds since the last check of all images started
+	Stale         bool         `json:"stale"`      // whether that's longer than results are cached
+	Done          int          `json:"done"`
+	Total         int          `json:"total"`
+	Images        []imageState `json:"images"`
+}
+
+type imageState struct {
+	ID        int          `json:"id"`
+	File      string       `json:"file"`
+	Service   string       `json:"service"`
+	Container string       `json:"container,omitempty"`
+	Image     string       `json:"image"`
+	Current   string       `json:"current"`
+	Selected  string       `json:"selected"`
+	Updates   updatesState `json:"updates"`
+	Status    string       `json:"status"`
+	Error     string       `json:"error,omitempty"`
+	EnvVar    string       `json:"envVar,omitempty"`
+	EnvFile   string       `json:"envFile,omitempty"`
+}
+
+type updatesState struct {
+	Patch string `json:"patch,omitempty"`
+	Minor string `json:"minor,omitempty"`
+	Major string `json:"major,omitempty"`
+}
+
+func (s *Server) snapshot() state {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// Results less than a minute old are never stale, so that opening the
+	// page right after a check doesn't check again.
+	age := time.Since(s.checkedAt)
+	st := state{
+		Root:          s.root,
+		ShowContainer: s.showContainer,
+		Skipped:       slices.Clone(s.skipped),
+		Checking:      s.checking,
+		CheckedAgo:    int(age.Seconds()),
+		Stale:         !s.checking && age > max(s.cacheTTL, time.Minute),
+		Done:          s.done,
+		Total:         s.total,
+		Images:        make([]imageState, len(s.images)),
+	}
+	for i, img := range s.images {
+		st.Images[i] = imageState{
+			ID:        i,
+			File:      s.relPath(img.FilePath),
+			Service:   img.ServiceName,
+			Container: img.ContainerName,
+			Image:     img.ImageName,
+			Current:   img.CurrentVersion,
+			Selected:  img.NewVersion,
+			Updates:   updatesState{Patch: img.UpdatePatch, Minor: img.UpdateMinor, Major: img.UpdateMajor},
+			Status:    s.checks[i].status,
+			Error:     s.checks[i].err,
+			EnvVar:    img.EnvVarName,
+		}
+		if img.EnvFilePath != "" {
+			st.Images[i].EnvFile = s.relPath(img.EnvFilePath)
+		}
+	}
+	return st
+}
+
+// relativePaths shortens the paths in a message to be relative to the
+// scanned directory, like the table shows them.
+func (s *Server) relativePaths(message string) string {
+	return strings.ReplaceAll(message, s.root+string(filepath.Separator), "")
+}
+
+func (s *Server) relPath(path string) string {
+	if rel, err := filepath.Rel(s.root, path); err == nil {
+		return rel
+	}
+	return path
+}
+
+func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.snapshot())
+}
+
+// handleEvents streams the state, sending it again after every change.
+func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+	wake := make(chan struct{}, 1)
+	s.mu.Lock()
+	s.watchers[wake] = struct{}{}
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.watchers, wake)
+		s.mu.Unlock()
+	}()
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	rc := http.NewResponseController(w)
+	for {
+		data, err := json.Marshal(s.snapshot())
+		if err != nil {
+			return
+		}
+		if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
+			return
+		}
+		if err := rc.Flush(); err != nil {
+			return
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-wake:
+		}
+	}
+}
+
+// handleCheck scans the compose files again and checks all images,
+// bypassing the cache.
+func (s *Server) handleCheck(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	if s.checking {
+		s.mu.Unlock()
+		writeError(w, http.StatusConflict, "already checking for updates")
+		return
+	}
+	// Hold off other refreshes and saves while scanning, without the lock.
+	s.checking = true
+	s.done, s.total = 0, len(s.images)
+	s.notify()
+	s.mu.Unlock()
+
+	var images []compose.ContainerImage
+	var skipped []error
+	var err error
+	if s.rescan != nil {
+		images, skipped, err = s.rescan()
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.checking = false
+	if err != nil {
+		s.notify()
+		writeError(w, http.StatusInternalServerError, "scanning compose files: "+s.relativePaths(err.Error()))
+		return
+	}
+	if s.rescan != nil {
+		s.setImages(images, skipped)
+	}
+	for i := range s.images {
+		s.resetCheck(i)
+	}
+	s.checkedAt = time.Now()
+	s.startCheck(true, true)
+	if !s.checking {
+		s.notify() // nothing to check
+	}
+	w.WriteHeader(http.StatusAccepted)
+}
+
+// handleSelect sets the version an image is updated to on save. An empty
+// version keeps the current one.
+func (s *Server) handleSelect(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Selected string `json:"selected"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	id, err := strconv.Atoi(r.PathValue("id"))
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err != nil || id < 0 || id >= len(s.images) {
+		writeError(w, http.StatusNotFound, "no such image")
+		return
+	}
+	if s.checks[id].status != statusDone {
+		writeError(w, http.StatusConflict, "updates of this image aren't known yet")
+		return
+	}
+	img := &s.images[id]
+	switch req.Selected {
+	case "", img.UpdatePatch, img.UpdateMinor, img.UpdateMajor:
+	default:
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("%s is not an available update of %s", req.Selected, img.ServiceName))
+		return
+	}
+	img.NewVersion = req.Selected
+	s.notify()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleSave writes the selected versions to the compose and .env files.
+func (s *Server) handleSave(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.checking {
+		writeError(w, http.StatusConflict, "wait for the update check to finish")
+		return
+	}
+	var saved []int
+	for i, img := range s.images {
+		if img.NewVersion != "" {
+			saved = append(saved, i)
+		}
+	}
+	if len(saved) == 0 {
+		writeError(w, http.StatusBadRequest, "no updates selected")
+		return
+	}
+	if err := compose.NewScanner(nil).UpdateImages(s.images); err != nil {
+		writeError(w, http.StatusInternalServerError, s.relativePaths(err.Error()))
+		return
+	}
+	// Look up the updates that are left, but don't select them: saving again
+	// must not apply another round of upgrades.
+	for _, i := range saved {
+		s.images[i].CurrentVersion = s.images[i].NewVersion
+		s.resetCheck(i)
+	}
+	s.startCheck(false, false)
+	writeJSON(w, http.StatusOK, map[string]int{"saved": len(saved)})
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, code int, msg string) {
+	writeJSON(w, code, map[string]string{"error": msg})
+}
+
+// requirePassword asks for the password with HTTP basic authentication,
+// which browsers show as a login prompt. Any user name is accepted.
+func requirePassword(password string, next http.Handler) http.Handler {
+	want := sha256.Sum256([]byte(password))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, given, ok := r.BasicAuth()
+		got := sha256.Sum256([]byte(given))
+		if !ok || subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
+			w.Header().Set("WWW-Authenticate", `Basic realm="dcum", charset="UTF-8"`)
+			http.Error(w, "password required", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// noFraming stops other sites from embedding the UI in a frame, where they
+// could trick a click on Save.
+func noFraming(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
+		next.ServeHTTP(w, r)
+	})
+}
+
+// localhostOnly rejects requests for any host name but localhost. Used when
+// listening on a loopback address, it stops web pages from reaching the API
+// through DNS rebinding.
+func localhostOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		host = strings.Trim(host, "[]")
+		if ip := net.ParseIP(host); !strings.EqualFold(host, "localhost") && (ip == nil || !ip.IsLoopback()) {
+			http.Error(w, "dcum only accepts requests for localhost", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func isLoopback(addr net.Addr) bool {
+	tcp, ok := addr.(*net.TCPAddr)
+	return ok && tcp.IP.IsLoopback()
+}
+
+// displayURL returns the URL to open for a listener address.
+func displayURL(addr net.Addr) string {
+	tcp, ok := addr.(*net.TCPAddr)
+	if !ok {
+		return "http://" + addr.String() + "/"
+	}
+	host := tcp.IP.String()
+	if tcp.IP.IsUnspecified() {
+		host = "localhost"
+	}
+	return "http://" + net.JoinHostPort(host, strconv.Itoa(tcp.Port)) + "/"
+}

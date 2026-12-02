@@ -2,9 +2,48 @@
 
 A terminal UI for managing docker-compose container image versions.
 
+## Installing
+
+Each [release](https://github.com/duxet/dcum/releases) has binaries for Linux, macOS and Windows. You can also install dcum with Go:
+
+```bash
+go install github.com/duxet/dcum/cmd/dcum@latest
+```
+
+Run `dcum --version` to see which version you have.
+
 ## Usage
 
 Run dcum to start the UI. App will automatically find all docker-compose files in the current directory and subdirectories. All found container images will be displayed in a table. For each record you will be able to pick the version you want to upgrade to. After you have selected the versions you want to upgrade to, you can apply the changes.
+
+Saving changes only the services you selected: their `image:` in the compose file, or the variable in the `.env` file that their version comes from. If dcum can't change one of them, for example because its version comes from a variable that isn't set in a `.env` file, it saves nothing and tells you why.
+
+To check private images, dcum uses the credentials you saved with `docker login`, like `docker pull` does.
+
+## Web UI
+
+dcum can also run in your browser instead of the terminal:
+
+```bash
+dcum --web
+```
+
+It scans the current directory like the terminal UI and serves the same table at http://127.0.0.1:8080, grouped by compose file. Pick a version for each service, then click **Save** to write the changes to your compose and `.env` files. **Refresh** scans the compose files again and checks the registries, ignoring cached results, and **Updates only** hides services without updates. Opening the page refreshes results that are older than `cache_ttl`. Press Ctrl+C to stop the server.
+
+Use `--listen` to serve it on another address:
+
+```bash
+dcum --web --listen 0.0.0.0:9000
+```
+
+The web UI only listens on localhost by default. Anyone who can reach it can change your compose files, so before you use `--listen` with another address, set a password with `DCUM_WEB_PASSWORD` (or `web.password` in the configuration file), which the browser then asks for:
+
+```bash
+export DCUM_WEB_PASSWORD='choose a password'
+dcum --web --listen 0.0.0.0:9000
+```
+
+Over plain HTTP the password isn't encrypted, so outside a network you trust, put dcum behind a reverse proxy with HTTPS.
 
 ## Configuration
 
@@ -45,6 +84,23 @@ autoselect_max: minor
 
 The `dcum.autoselect.max` label overrides it per service (see [Labels](#labels)).
 
+### Registry Cache
+
+dcum reuses the updates it found in the registries for `cache_ttl` (default `1h`), so starting it again soon after doesn't look them all up again. Refreshing (`r` in the terminal UI, Refresh in the web UI) always checks the registries. Set `cache_ttl` to a duration like `30m` or `12h`, or to `0` to check on every start.
+
+```yaml
+cache_ttl: 12h
+```
+
+### Container Names
+
+Set `ui.show_container` to `true` to show each service's `container_name` in an extra column:
+
+```yaml
+ui:
+  show_container: true
+```
+
 See `dcum.yaml.example` for a complete configuration example.
 
 ## Labels
@@ -59,6 +115,8 @@ Update checks can be tuned per service with labels in your compose files:
 | `dcum.autoselect.max` | Highest update level selected automatically: `patch`, `minor` or `major`. Overrides `autoselect_max` from the configuration file. |
 
 The `wud.*` labels follow the [What's Up Docker](https://getwud.github.io/wud/) format.
+
+Without `wud.tag.include`, dcum only suggests tags like the current one, so an update keeps the image variant: `redis:7.0.0-alpine` only gets other `-alpine` tags, and `traefik:v2.10.4` only `v` tags. A pre-release such as `-rc1` can also update to the release. Use `wud.tag.include` to choose tags yourself.
 
 ### Limiting automatic selection
 
@@ -87,3 +145,7 @@ To run it directly:
 ```bash
 go run ./cmd/dcum
 ```
+
+### Releasing
+
+Pushing a version tag, such as `v1.0.0`, builds the binaries and publishes them as a GitHub release; see `.goreleaser.yaml`. Pull requests build them too, without publishing, to check the release still works.

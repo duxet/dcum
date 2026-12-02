@@ -3,90 +3,18 @@ package compose
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
+	"github.com/bmatcuk/doublestar/v4"
 	"github.com/compose-spec/compose-go/v2/cli"
 	"github.com/compose-spec/compose-go/v2/loader"
 	"gopkg.in/yaml.v3"
 )
-
-// UpdateImages updates the docker-compose files (or .env files) with new image versions.
-func (s *Scanner) UpdateImages(images []ContainerImage) error {
-	type FileUpdate struct {
-		IsEnv      bool
-		EnvVarName string
-		Image      ContainerImage
-	}
-
-	updatesByFile := make(map[string][]FileUpdate)
-	for _, img := range images {
-		if img.NewVersion == "" {
-			continue
-		}
-
-		if img.EnvVarName != "" && img.EnvFilePath != "" {
-			updatesByFile[img.EnvFilePath] = append(updatesByFile[img.EnvFilePath], FileUpdate{
-				IsEnv:      true,
-				EnvVarName: img.EnvVarName,
-				Image:      img,
-			})
-		} else {
-			updatesByFile[img.FilePath] = append(updatesByFile[img.FilePath], FileUpdate{
-				IsEnv: false,
-				Image: img,
-			})
-		}
-	}
-
-	for filePath, updates := range updatesByFile {
-		content, err := os.ReadFile(filePath)
-		if err != nil {
-			return fmt.Errorf("reading file %s: %w", filePath, err)
-		}
-
-		strContent := string(content)
-
-		if updates[0].IsEnv {
-			seenVars := make(map[string]string)
-			for _, u := range updates {
-				if prevVal, seen := seenVars[u.EnvVarName]; seen && prevVal == u.Image.NewVersion {
-					continue
-				}
-				seenVars[u.EnvVarName] = u.Image.NewVersion
-				var updated bool
-				strContent, updated = updateEnvVar(strContent, u.EnvVarName, u.Image.NewVersion)
-				if !updated {
-					return fmt.Errorf("variable %s not found or could not be updated in %s", u.EnvVarName, filePath)
-				}
-			}
-		} else {
-			for _, u := range updates {
-				update := u.Image
-				sep := ":"
-				if strings.HasPrefix(update.CurrentVersion, "sha256:") {
-					sep = "@"
-				}
-				oldImageStr := fmt.Sprintf("%s%s%s", update.ImageName, sep, update.CurrentVersion)
-
-				newSep := ":"
-				if strings.HasPrefix(update.NewVersion, "sha256:") {
-					newSep = "@"
-				}
-				newImageStr := fmt.Sprintf("%s%s%s", update.ImageName, newSep, update.NewVersion)
-
-				strContent = strings.Replace(strContent, oldImageStr, newImageStr, -1)
-			}
-		}
-
-		if err := os.WriteFile(filePath, []byte(strContent), 0644); err != nil {
-			return fmt.Errorf("writing file %s: %w", filePath, err)
-		}
-	}
-	return nil
-}
 
 // ContainerImage represents a container image found in a compose file.
 type ContainerImage struct {
@@ -107,6 +35,7 @@ type ContainerImage struct {
 // Scanner scans directories for docker-compose files.
 type Scanner struct {
 	excludePatterns []string
+	skipped         []error
 }
 
 func NewScanner(excludePatterns []string) *Scanner {
@@ -115,9 +44,16 @@ func NewScanner(excludePatterns []string) *Scanner {
 	}
 }
 
+// Skipped returns an error for each compose file that the last Scan
+// couldn't read. Each error starts with the file's path.
+func (s *Scanner) Skipped() []error {
+	return s.skipped
+}
+
 // Scan walks the directory tree and finds all docker-compose files and their images.
 func (s *Scanner) Scan(rootDir string) ([]ContainerImage, error) {
 	var images []ContainerImage
+	s.skipped = nil
 
 	err := filepath.Walk(rootDir, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -148,9 +84,8 @@ func (s *Scanner) Scan(rootDir string) ([]ContainerImage, error) {
 		if isComposeFile(info.Name()) {
 			imgs, err := parseComposeFile(path)
 			if err != nil {
-				// We log scanning errors but continue scanning other files
-				// In a real app we might want to collect these errors
-				fmt.Fprintf(os.Stderr, "Error parsing %s: %v\n", path, err)
+				// Keep scanning the other files.
+				s.skipped = append(s.skipped, fmt.Errorf("%s: %w", path, err))
 				return nil
 			}
 			images = append(images, imgs...)
@@ -161,50 +96,20 @@ func (s *Scanner) Scan(rootDir string) ([]ContainerImage, error) {
 	return images, err
 }
 
-// shouldExclude checks if a path matches any exclusion pattern.
+// shouldExclude reports whether a path relative to the scanned directory
+// matches an exclusion pattern. Patterns are globs in which ** matches any
+// number of directories: **/node_modules/** excludes every node_modules
+// directory, and build/** only the one at the top. Invalid patterns match
+// nothing.
 func (s *Scanner) shouldExclude(path string, isDir bool) bool {
+	path = filepath.ToSlash(path)
 	for _, pattern := range s.excludePatterns {
-		// For directories, also check with trailing slash
-		if isDir {
-			matched, err := filepath.Match(pattern, path+"/")
-			if err == nil && matched {
-				return true
-			}
-		}
-
-		matched, err := filepath.Match(pattern, path)
-		if err == nil && matched {
+		if ok, _ := doublestar.Match(pattern, path); ok {
 			return true
 		}
-
-		// Also check if any parent directory matches
-		// This handles patterns like "**/node_modules/**"
-		parts := strings.Split(pattern, "/")
-		pathParts := strings.Split(filepath.ToSlash(path), "/")
-
-		// Simple glob matching for ** patterns
-		if len(parts) > 0 {
-			for i := range pathParts {
-				subPath := strings.Join(pathParts[:i+1], "/")
-				matched, err := filepath.Match(pattern, subPath)
-				if err == nil && matched {
-					return true
-				}
-
-				// Handle ** wildcard by checking if pattern contains the path segment
-				for _, part := range parts {
-					if part != "**" && part != "*" {
-						for _, pathPart := range pathParts {
-							if matched, _ := filepath.Match(part, pathPart); matched {
-								// Check if this is part of a ** pattern
-								if strings.Contains(pattern, "**") && strings.Contains(pattern, part) {
-									return true
-								}
-							}
-						}
-					}
-				}
-			}
+		// A pattern ending in a slash, like **/build/, names directories.
+		if ok, _ := doublestar.Match(pattern, path+"/"); ok && isDir {
+			return true
 		}
 	}
 	return false
@@ -217,17 +122,15 @@ func isComposeFile(filename string) bool {
 
 var varRegex = regexp.MustCompile(`\$\{([a-zA-Z_][a-zA-Z0-9_]*)(?:[^}]*)?\}|\$([a-zA-Z_][a-zA-Z0-9_]*)`)
 
-func extractVars(s string) []string {
-	matches := varRegex.FindAllStringSubmatch(s, -1)
-	var vars []string
-	for _, m := range matches {
-		if m[1] != "" {
-			vars = append(vars, m[1])
-		} else if m[2] != "" {
-			vars = append(vars, m[2])
-		}
+// tagVariable returns the variable an image tag consists of, such as VERSION
+// for ${VERSION:-latest}. Setting the variable can't update a tag with more
+// in it, such as ${VERSION}-alpine.
+func tagVariable(tag string) (string, bool) {
+	m := varRegex.FindStringSubmatch(tag)
+	if m == nil || m[0] != tag {
+		return "", false
 	}
-	return vars
+	return m[1] + m[2], true
 }
 
 func hasEnvVar(envFilePath string, varName string) bool {
@@ -238,31 +141,6 @@ func hasEnvVar(envFilePath string, varName string) bool {
 	pattern := fmt.Sprintf(`(?m)^(\s*(?:export\s+)?%s\s*=)`, regexp.QuoteMeta(varName))
 	matched, _ := regexp.Match(pattern, content)
 	return matched
-}
-
-func updateEnvVar(content string, varName string, newValue string) (string, bool) {
-	lines := strings.Split(content, "\n")
-	updated := false
-
-	pattern := fmt.Sprintf(`^(\s*(?:export\s+)?%s\s*=\s*)(['"]?)(.*?)(['"]?)(\s*(?:#.*)?)$`, regexp.QuoteMeta(varName))
-	re, err := regexp.Compile(pattern)
-	if err != nil {
-		return content, false
-	}
-
-	for i, line := range lines {
-		matches := re.FindStringSubmatch(line)
-		if len(matches) == 6 {
-			openQuote := matches[2]
-			closeQuote := matches[4]
-			if openQuote == closeQuote {
-				lines[i] = fmt.Sprintf("%s%s%s%s%s", matches[1], openQuote, newValue, closeQuote, matches[5])
-				updated = true
-			}
-		}
-	}
-
-	return strings.Join(lines, "\n"), updated
 }
 
 func splitImageAndTag(imageStr string) (name string, tag string) {
@@ -384,7 +262,9 @@ func parseComposeFile(path string) ([]ContainerImage, error) {
 	}
 
 	var images []ContainerImage
-	for _, service := range project.Services {
+	// Services is a map, so sort them to list them in the same order every time.
+	for _, serviceName := range slices.Sorted(maps.Keys(project.Services)) {
+		service := project.Services[serviceName]
 		imageName := service.Image
 		if imageName == "" {
 			continue
@@ -400,9 +280,7 @@ func parseComposeFile(path string) ([]ContainerImage, error) {
 		if rawImage, found := rawImages[service.Name]; found && rawImage != "" {
 			_, rawTag := splitImageAndTag(rawImage)
 			if rawTag != "" {
-				vars := extractVars(rawTag)
-				if len(vars) > 0 {
-					vName := vars[0]
+				if vName, ok := tagVariable(rawTag); ok {
 					dotEnvPath := filepath.Join(filepath.Dir(path), ".env")
 					if hasEnvVar(dotEnvPath, vName) {
 						envVarName = vName

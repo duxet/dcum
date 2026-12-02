@@ -1,8 +1,10 @@
 package compose
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -399,4 +401,69 @@ IMMICH_VERSION=v3.2.4
 	}
 }
 
+func TestScanner_SortsServices(t *testing.T) {
+	dir := t.TempDir()
+	services := []string{"web", "db", "cache", "api", "worker", "proxy", "queue", "auth", "mail", "search"}
+	var content strings.Builder
+	content.WriteString("services:\n")
+	for _, name := range services {
+		fmt.Fprintf(&content, "  %s:\n    image: nginx:1.25.0\n", name)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "docker-compose.yml"), []byte(content.String()), 0644); err != nil {
+		t.Fatalf("Failed to write compose file: %v", err)
+	}
 
+	// Run it a few times: an unsorted scan could match by chance once.
+	for range 5 {
+		images, err := NewScanner([]string{}).Scan(dir)
+		if err != nil {
+			t.Fatalf("Scan failed: %v", err)
+		}
+		var got []string
+		for _, img := range images {
+			got = append(got, img.ServiceName)
+		}
+		if want := slices.Sorted(slices.Values(services)); !slices.Equal(got, want) {
+			t.Fatalf("Expected services in order %v, got %v", want, got)
+		}
+	}
+}
+
+func TestScanner_Skipped(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "bad"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	badPath := filepath.Join(dir, "bad", "docker-compose.yml")
+	if err := os.WriteFile(badPath, []byte("services:\n  web:\n    image: nginx:1.25.0\n   ports: [80\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "docker-compose.yml"), []byte("services:\n  web:\n    image: nginx:1.25.0\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	s := NewScanner([]string{})
+	images, err := s.Scan(dir)
+	if err != nil {
+		t.Fatalf("Scan failed: %v", err)
+	}
+	if len(images) != 1 {
+		t.Errorf("Expected the readable file's image, got %v", images)
+	}
+	skipped := s.Skipped()
+	if len(skipped) != 1 || !strings.HasPrefix(skipped[0].Error(), badPath+": ") {
+		t.Fatalf("Expected one error starting with %s, got %v", badPath, skipped)
+	}
+	t.Logf("skipped: %v", skipped[0])
+
+	// The next scan starts over.
+	if err := os.Remove(badPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Scan(dir); err != nil {
+		t.Fatalf("Scan failed: %v", err)
+	}
+	if len(s.Skipped()) != 0 {
+		t.Errorf("Expected no skipped files after removing the bad one, got %v", s.Skipped())
+	}
+}
