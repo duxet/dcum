@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/bmatcuk/doublestar/v4"
 	"github.com/compose-spec/compose-go/v2/cli"
 	"github.com/compose-spec/compose-go/v2/loader"
 	"gopkg.in/yaml.v3"
@@ -88,50 +89,20 @@ func (s *Scanner) Scan(rootDir string) ([]ContainerImage, error) {
 	return images, err
 }
 
-// shouldExclude checks if a path matches any exclusion pattern.
+// shouldExclude reports whether a path relative to the scanned directory
+// matches an exclusion pattern. Patterns are globs in which ** matches any
+// number of directories: **/node_modules/** excludes every node_modules
+// directory, and build/** only the one at the top. Invalid patterns match
+// nothing.
 func (s *Scanner) shouldExclude(path string, isDir bool) bool {
+	path = filepath.ToSlash(path)
 	for _, pattern := range s.excludePatterns {
-		// For directories, also check with trailing slash
-		if isDir {
-			matched, err := filepath.Match(pattern, path+"/")
-			if err == nil && matched {
-				return true
-			}
-		}
-
-		matched, err := filepath.Match(pattern, path)
-		if err == nil && matched {
+		if ok, _ := doublestar.Match(pattern, path); ok {
 			return true
 		}
-
-		// Also check if any parent directory matches
-		// This handles patterns like "**/node_modules/**"
-		parts := strings.Split(pattern, "/")
-		pathParts := strings.Split(filepath.ToSlash(path), "/")
-
-		// Simple glob matching for ** patterns
-		if len(parts) > 0 {
-			for i := range pathParts {
-				subPath := strings.Join(pathParts[:i+1], "/")
-				matched, err := filepath.Match(pattern, subPath)
-				if err == nil && matched {
-					return true
-				}
-
-				// Handle ** wildcard by checking if pattern contains the path segment
-				for _, part := range parts {
-					if part != "**" && part != "*" {
-						for _, pathPart := range pathParts {
-							if matched, _ := filepath.Match(part, pathPart); matched {
-								// Check if this is part of a ** pattern
-								if strings.Contains(pattern, "**") && strings.Contains(pattern, part) {
-									return true
-								}
-							}
-						}
-					}
-				}
-			}
+		// A pattern ending in a slash, like **/build/, names directories.
+		if ok, _ := doublestar.Match(pattern, path+"/"); ok && isDir {
+			return true
 		}
 	}
 	return false

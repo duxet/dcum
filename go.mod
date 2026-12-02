@@ -4,6 +4,7 @@ go 1.25.5
 
 require (
 	github.com/Masterminds/semver/v3 v3.4.0
+	github.com/bmatcuk/doublestar/v4 v4.10.7
 	github.com/compose-spec/compose-go/v2 v2.10.0
 	github.com/gdamore/tcell/v2 v2.8.1
 	github.com/google/go-containerregistry v0.20.7

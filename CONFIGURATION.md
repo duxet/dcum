@@ -76,6 +76,8 @@ Exclusion patterns use glob syntax:
 - `[abc]` - matches any character in the set
 - `[a-z]` - matches any character in the range
 
+Patterns are matched against paths relative to the directory dcum scans, so `build/**` excludes only the `build` directory at the top, while `**/build/**` excludes every `build` directory.
+
 ### Examples
 
 ```yaml
