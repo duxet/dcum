@@ -20,6 +20,8 @@ Saving changes only the services you selected: their `image:` in the compose fil
 
 To check private images, dcum uses the credentials you saved with `docker login`, like `docker pull` does.
 
+Images whose tag isn't a version number, like `latest` or `edge`, show as "not a version": dcum can't tell which of their tags are newer. Use a version tag, or turn the tag into a version with the `wud.tag.transform` label (see [Labels](#labels)).
+
 ## Web UI
 
 dcum can also run in your browser instead of the terminal:

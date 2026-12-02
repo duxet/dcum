@@ -601,3 +601,37 @@ func TestPasswordIsRequired(t *testing.T) {
 		}
 	}
 }
+
+// notVersionChecker answers like fakeChecker, but reports that latest isn't
+// a version, like registry.Checker does.
+type notVersionChecker struct {
+	*fakeChecker
+}
+
+func (c notVersionChecker) GetUpdateCandidates(imageName, currentVersion, include, exclude, transform string, force bool) (registry.UpdateCandidates, error) {
+	if currentVersion == "latest" {
+		return registry.UpdateCandidates{}, registry.ErrNotVersion
+	}
+	return c.fakeChecker.GetUpdateCandidates(imageName, currentVersion, include, exclude, transform, force)
+}
+
+func TestCheckMarksTagsThatArentVersions(t *testing.T) {
+	checker := notVersionChecker{&fakeChecker{results: map[string]registry.UpdateCandidates{
+		"nginx:1.25.0": {Patch: "1.25.5"},
+	}}}
+	images := []compose.ContainerImage{
+		{ServiceName: "web", ImageName: "nginx", CurrentVersion: "1.25.0"},
+		{ServiceName: "tools", ImageName: "alpine", CurrentVersion: "latest"},
+	}
+	s, ts := newServer(t, defaultConfig, "/", images, checker)
+
+	if tools := findImage(t, s.snapshot(), "tools"); tools.Status != statusNotVersion || tools.Error != "" || tools.Selected != "" {
+		t.Errorf("tools: got status %q, error %q and selection %q, want %q and nothing else", tools.Status, tools.Error, tools.Selected, statusNotVersion)
+	}
+	if web := findImage(t, s.snapshot(), "web"); web.Status != statusDone || web.Selected != "1.25.5" {
+		t.Errorf("web: got status %q and selection %q, want the patch update", web.Status, web.Selected)
+	}
+	if code, _ := do(t, ts, http.MethodPut, "/api/images/1", `{"selected":"edge"}`); code == http.StatusNoContent {
+		t.Error("selected a version for an image that can't be checked")
+	}
+}

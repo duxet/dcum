@@ -3,6 +3,7 @@ package registry
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -192,7 +193,12 @@ func sameVariant(current, candidate string) bool {
 	return candidateSuffix == currentSuffix || (candidateSuffix == "" && preRelease.MatchString(currentSuffix))
 }
 
-// GetUpdateCandidates returns the latest patch, minor, and major versions for a given image.
+// ErrNotVersion is returned for an image whose tag isn't a version number,
+// such as latest, so there's no telling which tags are newer.
+var ErrNotVersion = errors.New("its tag isn't a version number")
+
+// GetUpdateCandidates returns the latest patch, minor, and major versions for
+// a given image, or ErrNotVersion if its tag isn't a version.
 func (c *Checker) GetUpdateCandidates(imageName, currentVersion string, includeRegex, excludeRegex, transformExpr string, forceRefresh bool) (UpdateCandidates, error) {
 	cacheKey := cacheVersion + "|" + imageName + "|" + currentVersion + "|" + includeRegex + "|" + excludeRegex + "|" + transformExpr
 
@@ -221,7 +227,7 @@ func (c *Checker) GetUpdateCandidates(imageName, currentVersion string, includeR
 		transformedCurrent := applyTransform(currentVersion, transformExpr)
 		currentV, err := semver.NewVersion(transformedCurrent)
 		if err != nil {
-			return candidates, nil
+			return candidates, ErrNotVersion
 		}
 
 		repo, err := name.NewRepository(imageName)

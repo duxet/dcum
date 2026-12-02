@@ -135,6 +135,12 @@ function updateCell(img) {
     td.append(el('span', { className: 'status', textContent: 'Waiting…' }));
   } else if (img.status === 'checking') {
     td.append(el('span', { className: 'status' }, el('span', { className: 'spinner' }), 'Checking…'));
+  } else if (img.status === 'not-version') {
+    td.append(el('span', {
+      className: 'status',
+      textContent: 'Not a version',
+      title: `${img.current} isn't a version number like 1.2.3, so dcum can't tell which tags are newer. Use a version tag, or turn this one into a version with the wud.tag.transform label.`,
+    }));
   } else if (img.status === 'failed') {
     td.append(
       el('span', { className: 'status failed', textContent: 'Check failed' }),
