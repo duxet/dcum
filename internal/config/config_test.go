@@ -1,6 +1,9 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -13,6 +16,50 @@ func isolate(t *testing.T) {
 	viper.Reset()
 	t.Setenv("HOME", t.TempDir())
 	t.Cleanup(viper.Reset)
+}
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLoadIgnoresBinaryInWorkingDirectory(t *testing.T) {
+	isolate(t)
+	// Running ./dcum from the directory it was built in.
+	dir := t.TempDir()
+	t.Chdir(dir)
+	writeFile(t, filepath.Join(dir, "dcum"), "\x7fELF\x02\x01\x01\x00\xff\xfe")
+	writeFile(t, filepath.Join(os.Getenv("HOME"), ".config", "dcum", "dcum.yaml"),
+		"exclude_patterns:\n  - \"**/_unused/**\"\n")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !slices.Equal(cfg.ExcludePatterns, []string{"**/_unused/**"}) {
+		t.Errorf("expected the patterns from ~/.config/dcum/dcum.yaml, got %q", cfg.ExcludePatterns)
+	}
+}
+
+func TestLoadPrefersWorkingDirectoryConfig(t *testing.T) {
+	isolate(t)
+	dir := t.TempDir()
+	t.Chdir(dir)
+	writeFile(t, filepath.Join(dir, "dcum.yml"), "autoselect_max: patch\n")
+	writeFile(t, filepath.Join(os.Getenv("HOME"), ".config", "dcum", "dcum.yaml"), "autoselect_max: minor\n")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.AutoSelectMax != "patch" {
+		t.Errorf("expected %q from ./dcum.yml, got %q", "patch", cfg.AutoSelectMax)
+	}
 }
 
 func TestLoadAutoSelectMaxDefault(t *testing.T) {

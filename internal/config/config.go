@@ -38,22 +38,7 @@ type Config struct {
 
 // Load loads the configuration from file and environment variables.
 func Load() (*Config, error) {
-	viper.SetConfigName("dcum")
 	viper.SetConfigType("yaml")
-
-	// Look for config in these locations (in order):
-	// 1. Current directory
-	viper.AddConfigPath(".")
-
-	// 2. Home directory
-	home, err := os.UserHomeDir()
-	if err == nil {
-		viper.AddConfigPath(filepath.Join(home, ".config", "dcum"))
-		viper.AddConfigPath(home)
-	}
-
-	// 3. System-wide config
-	viper.AddConfigPath("/etc/dcum")
 
 	// Set defaults
 	viper.SetDefault("exclude_patterns", []string{
@@ -72,12 +57,12 @@ func Load() (*Config, error) {
 	viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	viper.AutomaticEnv()
 
-	// Read config file (it's OK if it doesn't exist)
-	if err := viper.ReadInConfig(); err != nil {
-		if _, ok := err.(viper.ConfigFileNotFoundError); !ok {
-			return nil, fmt.Errorf("error reading config file: %w", err)
+	// Read the config file; without one, the defaults apply.
+	if path := findConfigFile(); path != "" {
+		viper.SetConfigFile(path)
+		if err := viper.ReadInConfig(); err != nil {
+			return nil, fmt.Errorf("error reading config file %s: %w", path, err)
 		}
-		// Config file not found; use defaults
 	}
 
 	var cfg Config
@@ -95,10 +80,39 @@ func Load() (*Config, error) {
 	// Parsed here rather than by Unmarshal, which would read a bare number
 	// like 3600 as nanoseconds.
 	cacheTTL := strings.TrimSpace(viper.GetString("cache_ttl"))
+	var err error
 	cfg.CacheTTL, err = time.ParseDuration(cacheTTL)
 	if err != nil || cfg.CacheTTL < 0 {
 		return nil, fmt.Errorf("invalid cache_ttl %q: must be a duration like 30m or 12h, or 0", cacheTTL)
 	}
 
 	return &cfg, nil
+}
+
+// findConfigFile returns the first dcum.yaml (or dcum.yml) in these
+// directories, or "" if there is none:
+//  1. the current directory
+//  2. ~/.config/dcum
+//  3. the home directory
+//  4. /etc/dcum
+//
+// Viper's own search isn't used: with a config type set, it also accepts a
+// file named just "dcum", such as the dcum binary in the directory it's run
+// from, and then fails to parse it as YAML.
+func findConfigFile() string {
+	dirs := []string{"."}
+	if home, err := os.UserHomeDir(); err == nil {
+		dirs = append(dirs, filepath.Join(home, ".config", "dcum"), home)
+	}
+	dirs = append(dirs, "/etc/dcum")
+
+	for _, dir := range dirs {
+		for _, name := range []string{"dcum.yaml", "dcum.yml"} {
+			path := filepath.Join(dir, name)
+			if info, err := os.Stat(path); err == nil && !info.IsDir() {
+				return path
+			}
+		}
+	}
+	return ""
 }
