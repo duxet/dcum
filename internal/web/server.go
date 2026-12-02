@@ -300,6 +300,7 @@ type imageState struct {
 	Error     string       `json:"error,omitempty"`
 	EnvVar    string       `json:"envVar,omitempty"`
 	EnvFile   string       `json:"envFile,omitempty"`
+	Digest    string       `json:"digest,omitempty"`
 }
 
 type updatesState struct {
@@ -338,6 +339,7 @@ func (s *Server) snapshot() state {
 			Status:    s.checks[i].status,
 			Error:     s.checks[i].err,
 			EnvVar:    img.EnvVarName,
+			Digest:    img.Digest,
 		}
 		if img.EnvFilePath != "" {
 			st.Images[i].EnvFile = s.relPath(img.EnvFilePath)
