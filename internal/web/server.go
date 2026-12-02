@@ -51,15 +51,18 @@ type Server struct {
 	checker       UpdateChecker
 	autoSelectMax ui.UpdateLevel
 	showContainer bool
+	cacheTTL      time.Duration
+	rescan        func() ([]compose.ContainerImage, []error, error)
 
-	mu       sync.Mutex
-	images   []compose.ContainerImage
-	skipped  []string     // compose files that couldn't be read, and why
-	checks   []imageCheck // indexed like images
-	checking bool
-	done     int // images checked in the current or last check
-	total    int // images in the current or last check
-	watchers map[chan struct{}]struct{}
+	mu        sync.Mutex
+	images    []compose.ContainerImage
+	skipped   []string     // compose files that couldn't be read, and why
+	checks    []imageCheck // indexed like images
+	checking  bool
+	checkedAt time.Time // when the last check of all images started
+	done      int       // images checked in the current or last check
+	total     int       // images in the current or last check
+	watchers  map[chan struct{}]struct{}
 }
 
 type imageCheck struct {
@@ -75,6 +78,9 @@ type Options struct {
 	Images []compose.ContainerImage
 	// Skipped has an error for each compose file that couldn't be read.
 	Skipped []error
+	// Rescan, if set, scans the compose files again on Refresh and returns
+	// what Images and Skipped would be.
+	Rescan func() ([]compose.ContainerImage, []error, error)
 	// Checker looks up updates.
 	Checker UpdateChecker
 }
@@ -90,18 +96,26 @@ func NewServer(cfg *config.Config, opts Options) *Server {
 		checker:       opts.Checker,
 		autoSelectMax: autoSelectMax,
 		showContainer: cfg.UI.ShowContainer,
-		images:        slices.Clone(opts.Images),
-		checks:        make([]imageCheck, len(opts.Images)),
+		cacheTTL:      cfg.CacheTTL,
+		rescan:        opts.Rescan,
 		watchers:      make(map[chan struct{}]struct{}),
 	}
-	s.skipped = make([]string, len(opts.Skipped))
-	for i, err := range opts.Skipped {
-		s.skipped[i] = s.relativePaths(err.Error())
-	}
+	s.setImages(opts.Images, opts.Skipped)
+	return s
+}
+
+// setImages replaces the images and the unreadable compose files with those
+// of a scan, all to be checked. The caller must hold s.mu, unless s is new.
+func (s *Server) setImages(images []compose.ContainerImage, skipped []error) {
+	s.images = slices.Clone(images)
+	s.checks = make([]imageCheck, len(images))
 	for i := range s.checks {
 		s.checks[i].status = statusPending
 	}
-	return s
+	s.skipped = make([]string, len(skipped))
+	for i, err := range skipped {
+		s.skipped[i] = s.relativePaths(err.Error())
+	}
 }
 
 // ListenAndServe listens on addr and serves the UI until ctx is canceled.
@@ -121,6 +135,7 @@ func (s *Server) ListenAndServe(ctx context.Context, addr string) error {
 // canceled.
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	s.mu.Lock()
+	s.checkedAt = time.Now()
 	s.startCheck(false, true)
 	s.mu.Unlock()
 
@@ -257,6 +272,8 @@ type state struct {
 	ShowContainer bool         `json:"showContainer"`
 	Skipped       []string     `json:"skipped"`
 	Checking      bool         `json:"checking"`
+	CheckedAgo    int          `json:"checkedAgo"` // seconds since the last check of all images started
+	Stale         bool         `json:"stale"`      // whether that's longer than results are cached
 	Done          int          `json:"done"`
 	Total         int          `json:"total"`
 	Images        []imageState `json:"images"`
@@ -286,11 +303,16 @@ type updatesState struct {
 func (s *Server) snapshot() state {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Results less than a minute old are never stale, so that opening the
+	// page right after a check doesn't check again.
+	age := time.Since(s.checkedAt)
 	st := state{
 		Root:          s.root,
 		ShowContainer: s.showContainer,
 		Skipped:       slices.Clone(s.skipped),
 		Checking:      s.checking,
+		CheckedAgo:    int(age.Seconds()),
+		Stale:         !s.checking && age > max(s.cacheTTL, time.Minute),
 		Done:          s.done,
 		Total:         s.total,
 		Images:        make([]imageState, len(s.images)),
@@ -367,19 +389,47 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleCheck checks all images again, bypassing the cache, like the
-// terminal UI's refresh key.
+// handleCheck scans the compose files again and checks all images,
+// bypassing the cache.
 func (s *Server) handleCheck(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.checking {
+		s.mu.Unlock()
 		writeError(w, http.StatusConflict, "already checking for updates")
 		return
+	}
+	// Hold off other refreshes and saves while scanning, without the lock.
+	s.checking = true
+	s.done, s.total = 0, len(s.images)
+	s.notify()
+	s.mu.Unlock()
+
+	var images []compose.ContainerImage
+	var skipped []error
+	var err error
+	if s.rescan != nil {
+		images, skipped, err = s.rescan()
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.checking = false
+	if err != nil {
+		s.notify()
+		writeError(w, http.StatusInternalServerError, "scanning compose files: "+s.relativePaths(err.Error()))
+		return
+	}
+	if s.rescan != nil {
+		s.setImages(images, skipped)
 	}
 	for i := range s.images {
 		s.resetCheck(i)
 	}
+	s.checkedAt = time.Now()
 	s.startCheck(true, true)
+	if !s.checking {
+		s.notify() // nothing to check
+	}
 	w.WriteHeader(http.StatusAccepted)
 }
 

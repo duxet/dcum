@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -491,5 +492,71 @@ func TestStateListsSkippedFiles(t *testing.T) {
 	}
 	if data, _ := json.Marshal(NewServer(defaultConfig, Options{Root: root, Checker: &fakeChecker{}}).snapshot()); !strings.Contains(string(data), `"skipped":[]`) {
 		t.Errorf("state without skipped files should have an empty list: %s", data)
+	}
+}
+
+func TestRefreshRescansComposeFiles(t *testing.T) {
+	root := filepath.FromSlash("/stacks")
+	web := compose.ContainerImage{ServiceName: "web", ImageName: "nginx", CurrentVersion: "1.25.0", FilePath: filepath.Join(root, "compose.yml")}
+	cache := compose.ContainerImage{ServiceName: "cache", ImageName: "redis", CurrentVersion: "7.0.0", FilePath: filepath.Join(root, "compose.yml")}
+	checker := &fakeChecker{results: map[string]registry.UpdateCandidates{
+		"nginx:1.25.0": {Patch: "1.25.5"},
+		"redis:7.0.0":  {Patch: "7.0.15"},
+	}}
+	rescan := func() ([]compose.ContainerImage, []error, error) {
+		return []compose.ContainerImage{cache, web}, []error{fmt.Errorf("%s: yaml: bad", filepath.Join(root, "bad", "compose.yml"))}, nil
+	}
+	s := NewServer(defaultConfig, Options{Root: root, Images: []compose.ContainerImage{web}, Rescan: rescan, Checker: checker})
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+
+	if code, body := do(t, ts, http.MethodPost, "/api/check", ""); code != http.StatusAccepted {
+		t.Fatalf("refresh: got %d %s, want 202", code, body)
+	}
+	waitIdle(t, s)
+	st := s.snapshot()
+	if len(st.Images) != 2 || st.Images[0].Service != "cache" || st.Images[0].Selected != "7.0.15" || st.Images[1].Selected != "1.25.5" {
+		t.Errorf("after refresh: %+v, want cache and web, both checked", st.Images)
+	}
+	if want := []string{filepath.Join("bad", "compose.yml") + ": yaml: bad"}; !slices.Equal(st.Skipped, want) {
+		t.Errorf("got skipped %q, want %q", st.Skipped, want)
+	}
+}
+
+func TestRefreshKeepsImagesWhenTheScanFails(t *testing.T) {
+	checker := &fakeChecker{results: map[string]registry.UpdateCandidates{"nginx:1.25.0": {Patch: "1.25.5"}}}
+	images := []compose.ContainerImage{{ServiceName: "web", ImageName: "nginx", CurrentVersion: "1.25.0"}}
+	rescan := func() ([]compose.ContainerImage, []error, error) { return nil, nil, errors.New("permission denied") }
+	s := NewServer(defaultConfig, Options{Root: "/", Images: images, Rescan: rescan, Checker: checker})
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+
+	if code, body := do(t, ts, http.MethodPost, "/api/check", ""); code != http.StatusInternalServerError || !strings.Contains(body, "permission denied") {
+		t.Errorf("refresh: got %d %s, want 500 with the scan error", code, body)
+	}
+	if st := s.snapshot(); st.Checking || len(st.Images) != 1 {
+		t.Errorf("after a failed scan: checking %v, %d images; want the old image and no check running", st.Checking, len(st.Images))
+	}
+}
+
+func TestStateReportsStaleResults(t *testing.T) {
+	for _, tc := range []struct {
+		ttl, age time.Duration
+		checking bool
+		want     bool
+	}{
+		{time.Hour, 2 * time.Hour, false, true},
+		{time.Hour, 30 * time.Minute, false, false},
+		{0, 30 * time.Second, false, false}, // never stale within a minute
+		{0, 2 * time.Minute, false, true},
+		{time.Hour, 2 * time.Hour, true, false}, // a check is already running
+	} {
+		s := NewServer(&config.Config{AutoSelectMax: "major", CacheTTL: tc.ttl}, Options{Root: "/", Checker: &fakeChecker{}})
+		s.checkedAt = time.Now().Add(-tc.age)
+		s.checking = tc.checking
+		if st := s.snapshot(); st.Stale != tc.want || st.CheckedAgo != int(tc.age.Seconds()) {
+			t.Errorf("cache_ttl %v, checked %v ago, checking %v: got stale %v and checkedAgo %d, want %v and %d",
+				tc.ttl, tc.age, tc.checking, st.Stale, st.CheckedAgo, tc.want, int(tc.age.Seconds()))
+		}
 	}
 }

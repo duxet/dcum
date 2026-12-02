@@ -18,7 +18,7 @@ dcum can also run in your browser instead of the terminal:
 dcum --web
 ```
 
-It scans the current directory like the terminal UI and serves the same table at http://127.0.0.1:8080, grouped by compose file. Pick a version for each service, then click **Save** to write the changes to your compose and `.env` files. **Refresh** checks the registries again, ignoring cached results, and **Updates only** hides services without updates. Press Ctrl+C to stop the server.
+It scans the current directory like the terminal UI and serves the same table at http://127.0.0.1:8080, grouped by compose file. Pick a version for each service, then click **Save** to write the changes to your compose and `.env` files. **Refresh** scans the compose files again and checks the registries, ignoring cached results, and **Updates only** hides services without updates. Opening the page refreshes results that are older than `cache_ttl`. Press Ctrl+C to stop the server.
 
 Use `--listen` to serve it on another address:
 

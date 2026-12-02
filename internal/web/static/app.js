@@ -14,6 +14,8 @@ const skippedBox = document.getElementById('skipped');
 const toastBox = document.getElementById('toast');
 
 let state = null; // last state sent by the server
+let receivedAt = 0; // when it arrived, to tell how old its results are now
+let openedPage = true; // until the first state arrives
 let layout = ''; // the files and services the rows were built for
 const rows = new Map(); // image id -> { tr, sig }; sig is the image the row shows
 const busy = new Map(); // image id -> selection requests not yet answered
@@ -38,6 +40,7 @@ function hasUpdates(img) {
 
 function render(next) {
   state = next;
+  receivedAt = Date.now();
   document.title = `dcum · ${state.root}`;
   document.getElementById('root').textContent = state.root;
 
@@ -206,8 +209,18 @@ function renderToolbar() {
     const failed = images.filter((img) => img.status === 'failed').length;
     parts.push(withUpdates ? `${plural(withUpdates, 'service')} with updates` : 'no updates');
     if (failed) parts.push(`${plural(failed, 'check')} failed`);
+    parts.push(`checked ${ago(state.checkedAgo + (Date.now() - receivedAt) / 1000)}`);
   }
   summary.textContent = parts.join(' · ');
+}
+
+function ago(seconds) {
+  const minutes = Math.floor(seconds / 60);
+  const hours = Math.floor(minutes / 60);
+  if (minutes < 1) return 'just now';
+  if (hours < 1) return `${minutes} min ago`;
+  if (hours < 48) return `${plural(hours, 'hour')} ago`;
+  return `${plural(Math.floor(hours / 24), 'day')} ago`;
 }
 
 function toast(message, isError = false) {
@@ -254,7 +267,8 @@ table.addEventListener('change', (event) => {
   });
 });
 
-refreshButton.addEventListener('click', async () => {
+// refresh scans the compose files again and checks all images.
+async function refresh() {
   refreshButton.disabled = true;
   try {
     await selections;
@@ -263,7 +277,10 @@ refreshButton.addEventListener('click', async () => {
     toast(`Couldn't refresh: ${err.message}`, true);
     renderToolbar();
   }
-});
+}
+
+refreshButton.addEventListener('click', refresh);
+setInterval(() => state && renderToolbar(), 15 * 1000); // keeps "checked … ago" current
 
 saveButton.addEventListener('click', async () => {
   saving = true;
@@ -289,7 +306,15 @@ events.onopen = () => {
   connected = true;
   banner.hidden = true;
 };
-events.onmessage = (event) => render(JSON.parse(event.data));
+events.onmessage = (event) => {
+  render(JSON.parse(event.data));
+  // Results that are older than the registry cache keeps them get refreshed
+  // when the page opens, but not when it reconnects.
+  if (openedPage) {
+    openedPage = false;
+    if (state.stale) refresh();
+  }
+};
 events.onerror = () => {
   connected = false;
   banner.textContent = events.readyState === EventSource.CLOSED

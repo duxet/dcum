@@ -55,7 +55,11 @@ func Run(opts Options) error {
 	if opts.Web {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		server := web.NewServer(cfg, web.Options{Root: wd, Images: images, Skipped: skipped, Checker: checker})
+		rescan := func() ([]compose.ContainerImage, []error, error) {
+			images, err := scanner.Scan(wd)
+			return images, scanner.Skipped(), err
+		}
+		server := web.NewServer(cfg, web.Options{Root: wd, Images: images, Skipped: skipped, Rescan: rescan, Checker: checker})
 		return server.ListenAndServe(ctx, opts.Listen)
 	}
 
