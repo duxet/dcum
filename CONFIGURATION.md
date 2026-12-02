@@ -16,6 +16,8 @@ exclude_patterns:
   - "**/venv/**"
 
 autoselect_max: minor
+
+cache_ttl: 1h
 ```
 
 ## Automatic Version Selection
@@ -28,6 +30,16 @@ autoselect_max: minor
 
 Updates above this level are still listed and can be selected manually with Enter. The `dcum.autoselect.max` label on a service overrides this setting, so you can lower it for one service (e.g. a database) or raise it for one service when the global setting is lower. An invalid value stops dcum at startup with an error.
 
+## Update Check Cache
+
+dcum caches the update candidates it finds for each image in `registry_cache.json` in your user cache directory (`~/.cache/dcum` on Linux, `~/Library/Caches/dcum` on macOS). `cache_ttl` sets how long a cached result is used before dcum checks the registry again:
+
+- `6h` - check again after six hours (default)
+- `30m`, `1h30m`, `48h` - any duration with a unit: `s`, `m` or `h` (`h` is the largest, so two days is `48h`)
+- `0` - check every image on each start
+
+Pressing `r` in the UI checks every image again, whatever `cache_ttl` is. A negative value or a number without a unit (e.g. `3600`) stops dcum at startup with an error.
+
 ## Using Environment Variables
 
 You can also configure dcum using environment variables with the `DCUM_` prefix:
@@ -38,6 +50,9 @@ export DCUM_EXCLUDE_PATTERNS="**/node_modules/**,**/.git/**,**/vendor/**"
 
 # Never select major updates automatically
 export DCUM_AUTOSELECT_MAX=minor
+
+# Check the registries again once cached results are an hour old
+export DCUM_CACHE_TTL=1h
 
 # Run dcum
 ./dcum

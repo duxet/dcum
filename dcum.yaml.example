@@ -22,3 +22,7 @@ exclude_patterns:
 # patch, minor or major (default). Override per service with the
 # dcum.autoselect.max label.
 autoselect_max: major
+
+# How long update check results are cached before the registries are checked
+# again, e.g. 30m, 1h30m or 48h (default 6h). 0 checks them on every start.
+cache_ttl: 6h

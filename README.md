@@ -45,6 +45,16 @@ autoselect_max: minor
 
 The `dcum.autoselect.max` label overrides it per service (see [Labels](#labels)).
 
+### Update Check Cache
+
+dcum caches update check results in your user cache directory (`~/.cache/dcum` on Linux), so starting it again soon after doesn't query the registries again. Set `cache_ttl` to how long cached results are used before dcum checks the registries again. The default is `6h`.
+
+```yaml
+cache_ttl: 1h
+```
+
+`0` checks the registries on every start. Press `r` in the UI to check all images again regardless of the cache.
+
 See `dcum.yaml.example` for a complete configuration example.
 
 ## Labels

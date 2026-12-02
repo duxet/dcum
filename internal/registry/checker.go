@@ -22,17 +22,29 @@ type Checker struct {
 	cacheMu   sync.Mutex
 	cache     map[string]CachedCandidates
 	cachePath string
+	cacheTTL  time.Duration
 	sf        singleflight.Group
+
+	// listTags lists the tags of a repository. Tests replace it to avoid
+	// network calls.
+	listTags func(name.Repository) ([]string, error)
 }
 
+// CachedCandidates is a cached lookup result. Timestamp is when it was fetched;
+// once it is older than the Checker's cache TTL, the registry is queried again.
 type CachedCandidates struct {
 	Candidates UpdateCandidates
 	Timestamp  time.Time
 }
 
-func NewChecker() *Checker {
+// NewChecker returns a Checker that caches lookup results in the user's cache
+// directory. Results older than cacheTTL are fetched again; with a cacheTTL of
+// 0 every lookup queries the registry.
+func NewChecker(cacheTTL time.Duration) *Checker {
 	c := &Checker{
-		cache: make(map[string]CachedCandidates),
+		cache:    make(map[string]CachedCandidates),
+		cacheTTL: cacheTTL,
+		listTags: listRemoteTags,
 	}
 
 	if cacheDir, err := os.UserCacheDir(); err == nil {
@@ -71,6 +83,29 @@ func (c *Checker) saveCache() {
 	if err == nil {
 		_ = os.WriteFile(c.cachePath, data, 0644)
 	}
+}
+
+// lookupCache returns the cached candidates for key unless the entry is missing
+// or expired.
+func (c *Checker) lookupCache(key string) (UpdateCandidates, bool) {
+	c.cacheMu.Lock()
+	defer c.cacheMu.Unlock()
+
+	entry, ok := c.cache[key]
+	if !ok {
+		return UpdateCandidates{}, false
+	}
+	// A timestamp in the future (the clock was set back after the entry was
+	// saved) counts as expired too, or the entry would outlive the TTL.
+	age := time.Since(entry.Timestamp)
+	if age < 0 || age >= c.cacheTTL {
+		return UpdateCandidates{}, false
+	}
+	return entry.Candidates, true
+}
+
+func listRemoteTags(repo name.Repository) ([]string, error) {
+	return remote.List(repo)
 }
 
 // UpdateCandidates holds potential version upgrades.
@@ -112,22 +147,17 @@ func (c *Checker) GetUpdateCandidates(imageName, currentVersion string, includeR
 	cacheKey := imageName + "|" + currentVersion + "|" + includeRegex + "|" + excludeRegex + "|" + transformExpr
 
 	if !forceRefresh {
-		c.cacheMu.Lock()
-		if val, ok := c.cache[cacheKey]; ok {
-			c.cacheMu.Unlock()
-			return val.Candidates, nil
+		if candidates, ok := c.lookupCache(cacheKey); ok {
+			return candidates, nil
 		}
-		c.cacheMu.Unlock()
 	}
 
 	val, err, _ := c.sf.Do(cacheKey, func() (interface{}, error) {
+		// Another call may have refreshed the entry since the check above.
 		if !forceRefresh {
-			c.cacheMu.Lock()
-			if val, ok := c.cache[cacheKey]; ok {
-				c.cacheMu.Unlock()
-				return val.Candidates, nil
+			if candidates, ok := c.lookupCache(cacheKey); ok {
+				return candidates, nil
 			}
-			c.cacheMu.Unlock()
 		}
 
 		var candidates UpdateCandidates
@@ -145,7 +175,7 @@ func (c *Checker) GetUpdateCandidates(imageName, currentVersion string, includeR
 		}
 
 		// Fetch tags
-		tags, err := remote.List(repo)
+		tags, err := c.listTags(repo)
 		if err != nil {
 			return candidates, fmt.Errorf("listing tags: %w", err)
 		}
