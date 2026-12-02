@@ -10,6 +10,7 @@ const progress = document.getElementById('progress');
 const summary = document.getElementById('summary');
 const empty = document.getElementById('empty');
 const banner = document.getElementById('banner');
+const skippedBox = document.getElementById('skipped');
 const toastBox = document.getElementById('toast');
 
 let state = null; // last state sent by the server
@@ -48,6 +49,15 @@ function render(next) {
   for (const img of state.images) renderRow(img);
   applyFilter();
   renderToolbar();
+  renderSkipped();
+}
+
+// renderSkipped lists the compose files that couldn't be read.
+function renderSkipped() {
+  const { skipped } = state;
+  skippedBox.hidden = skipped.length === 0;
+  const title = skipped.length === 1 ? "1 compose file couldn't be read:" : `${skipped.length} compose files couldn't be read:`;
+  skippedBox.replaceChildren(el('strong', { textContent: title }), el('ul', {}, ...skipped.map((text) => el('li', { textContent: text }))));
 }
 
 // buildTable creates a tbody per compose file and an empty row per image.

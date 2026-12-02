@@ -43,6 +43,10 @@ func Run(opts Options) error {
 	if err != nil {
 		return fmt.Errorf("scan failed: %w", err)
 	}
+	skipped := scanner.Skipped()
+	for _, err := range skipped {
+		fmt.Fprintf(os.Stderr, "Skipping %v\n", err)
+	}
 
 	if len(images) == 0 {
 		fmt.Println("No docker-compose files found or no images found in them.")
@@ -51,12 +55,13 @@ func Run(opts Options) error {
 	if opts.Web {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		return web.NewServer(cfg, wd, images, checker).ListenAndServe(ctx, opts.Listen)
+		server := web.NewServer(cfg, web.Options{Root: wd, Images: images, Skipped: skipped, Checker: checker})
+		return server.ListenAndServe(ctx, opts.Listen)
 	}
 
 	appUI := ui.NewRoot(cfg)
 
 	// Start UI rendering immediately with found images
 	// We pass the checker to UI so it can run checks asynchronously
-	return appUI.Render(images, checker)
+	return appUI.Render(images, skipped, checker)
 }

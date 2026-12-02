@@ -22,6 +22,7 @@ const (
 	CheckStatePending CheckState = iota
 	CheckStateChecking
 	CheckStateDone
+	CheckStateFailed
 )
 
 // Root represents the UI application.
@@ -34,6 +35,7 @@ type Root struct {
 	statusBar        *tview.TextView
 	images           []compose.ContainerImage
 	checkStatus      map[int]CheckState // Track status of each row
+	checkErrors      map[int]string     // Why the check of a row failed
 	config           *config.Config
 	autoSelectMax    UpdateLevel // Default for services without the dcum.autoselect.max label
 	filterUpdates    bool
@@ -76,6 +78,8 @@ func NewRoot(cfg *config.Config) *Root {
 		table:            table,
 		progressBar:      progressBar,
 		statusBar:        statusBar,
+		checkStatus:      make(map[int]CheckState),
+		checkErrors:      make(map[int]string),
 		config:           cfg,
 		autoSelectMax:    autoSelectMax,
 		displayedIndices: []int{},
@@ -116,9 +120,12 @@ func (r *Root) updateProgressBar(current, total int) {
 }
 
 // Render displays the list of container images in the table.
-func (r *Root) Render(images []compose.ContainerImage, checker *registry.Checker) error {
+// Render shows images and starts checking them for updates. skipped lists
+// the compose files that couldn't be read.
+func (r *Root) Render(images []compose.ContainerImage, skipped []error, checker *registry.Checker) error {
 	r.images = images
 	r.checkStatus = make(map[int]CheckState)
+	r.checkErrors = make(map[int]string)
 
 	// Initialize displayedIndices with all images
 	r.displayedIndices = make([]int, len(r.images))
@@ -131,13 +138,11 @@ func (r *Root) Render(images []compose.ContainerImage, checker *registry.Checker
 	r.updateStatusBar()
 
 	r.table.SetSelectedFunc(func(row, column int) {
-		if row > 0 && row <= len(r.displayedIndices) {
-			r.cycleVersion(r.displayedIndices[row-1])
-			r.refreshTable()
-		}
+		r.selectRow(row)
 	})
 
 	r.app.SetRoot(r.pages, true).EnableMouse(true)
+	r.showSkipped(skipped)
 
 	// Add 'q' to quit, 's' to save, 'r' to refresh
 	r.app.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
@@ -292,16 +297,20 @@ func (r *Root) checkUpdates(checker *registry.Checker, forceRefresh bool) {
 			// Update image data in main thread safe way
 			r.app.QueueUpdateDraw(func() {
 				for _, idx := range g.Indices {
+					if err != nil {
+						r.checkStatus[idx] = CheckStateFailed
+						r.checkErrors[idx] = err.Error()
+						continue
+					}
 					r.checkStatus[idx] = CheckStateDone
-					if err == nil {
-						r.images[idx].UpdatePatch = candidates.Patch
-						r.images[idx].UpdateMinor = candidates.Minor
-						r.images[idx].UpdateMajor = candidates.Major
+					delete(r.checkErrors, idx)
+					r.images[idx].UpdatePatch = candidates.Patch
+					r.images[idx].UpdateMinor = candidates.Minor
+					r.images[idx].UpdateMajor = candidates.Major
 
-						maxLevel := AutoSelectMax(r.images[idx].Labels, r.autoSelectMax)
-						if v := DefaultVersion(candidates, maxLevel); v != "" {
-							r.images[idx].NewVersion = v
-						}
+					maxLevel := AutoSelectMax(r.images[idx].Labels, r.autoSelectMax)
+					if v := DefaultVersion(candidates, maxLevel); v != "" {
+						r.images[idx].NewVersion = v
 					}
 				}
 				r.updateProgressBar(int(completed), totalImages)
@@ -335,12 +344,7 @@ func (r *Root) saveChanges() {
 	}
 	scanner := compose.NewScanner([]string{}) // No exclusion needed for saving
 	if err := scanner.UpdateImages(r.images); err != nil {
-		message := err.Error()
-		if wd, err := filepath.Abs("."); err == nil {
-			// Show paths relative to the current directory, like the table does.
-			message = strings.ReplaceAll(message, wd+string(filepath.Separator), "")
-		}
-		r.showError("Nothing was saved", message)
+		r.showError("Nothing was saved", relativePaths(err.Error()))
 		return
 	}
 	if saved == 1 {
@@ -361,6 +365,46 @@ func (r *Root) saveChanges() {
 		}
 	}
 	r.refreshTable()
+}
+
+// selectRow cycles the selected version of a table row, or shows why
+// checking it failed.
+func (r *Root) selectRow(row int) {
+	if row <= 0 || row > len(r.displayedIndices) {
+		return
+	}
+	idx := r.displayedIndices[row-1]
+	if r.checkStatus[idx] == CheckStateFailed {
+		r.showError("Couldn't check "+r.images[idx].ServiceName, r.checkErrors[idx])
+		return
+	}
+	r.cycleVersion(idx)
+	r.refreshTable()
+}
+
+// showSkipped lists the compose files that couldn't be read, if any.
+func (r *Root) showSkipped(skipped []error) {
+	if len(skipped) == 0 {
+		return
+	}
+	lines := make([]string, len(skipped))
+	for i, err := range skipped {
+		lines[i] = relativePaths(err.Error())
+	}
+	title := "1 compose file couldn't be read"
+	if len(skipped) > 1 {
+		title = fmt.Sprintf("%d compose files couldn't be read", len(skipped))
+	}
+	r.showError(title, strings.Join(lines, "\n\n"))
+}
+
+// relativePaths shortens the paths in a message to be relative to the
+// current directory, like the table shows them.
+func relativePaths(message string) string {
+	if wd, err := filepath.Abs("."); err == nil {
+		return strings.ReplaceAll(message, wd+string(filepath.Separator), "")
+	}
+	return message
 }
 
 // mainPage is the name of the page with the table.
@@ -401,6 +445,9 @@ func (r *Root) showError(title, message string) {
 		r.pages.RemovePage("error")
 		r.app.SetFocus(r.table)
 	})
+	// Before the table is first drawn, setting the focus doesn't take it
+	// away from the table, which would then keep getting the keys.
+	r.table.Blur()
 	dialog := tview.NewFlex().
 		AddItem(nil, 0, 1, false).
 		AddItem(tview.NewFlex().SetDirection(tview.FlexRow).
@@ -527,6 +574,9 @@ func (r *Root) refreshTable() {
 		} else if state == CheckStateChecking {
 			newVerText = "checking..."
 			newVerColor = tcell.ColorYellow
+		} else if state == CheckStateFailed {
+			newVerText = "check failed"
+			newVerColor = tcell.ColorRed
 		} else {
 			// CheckStateDone
 			if newVerText == "" {

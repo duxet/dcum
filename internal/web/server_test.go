@@ -62,7 +62,7 @@ var defaultConfig = &config.Config{AutoSelectMax: "major"}
 // newServer returns a server whose first update check has finished.
 func newServer(t *testing.T, cfg *config.Config, root string, images []compose.ContainerImage, checker UpdateChecker) (*Server, *httptest.Server) {
 	t.Helper()
-	s := NewServer(cfg, root, images, checker)
+	s := NewServer(cfg, Options{Root: root, Images: images, Checker: checker})
 	s.mu.Lock()
 	s.startCheck(false, true)
 	s.mu.Unlock()
@@ -128,7 +128,7 @@ func TestStateKeepsScanOrderAndUsesRelativePaths(t *testing.T) {
 		{ServiceName: "web", ImageName: "nginx", CurrentVersion: "1.25.0", FilePath: fileB},
 		{ServiceName: "db", ImageName: "postgres", CurrentVersion: "16.4", FilePath: fileA},
 	}
-	st := NewServer(defaultConfig, root, images, &fakeChecker{}).snapshot()
+	st := NewServer(defaultConfig, Options{Root: root, Images: images, Checker: &fakeChecker{}}).snapshot()
 
 	// The scanner decides the order; the server keeps it.
 	var got []string
@@ -269,7 +269,7 @@ func TestRefreshAndConflictsWhileChecking(t *testing.T) {
 		"nginx:1.25.0": {Patch: "1.25.5"},
 	}}
 	images := []compose.ContainerImage{{ServiceName: "web", ImageName: "nginx", CurrentVersion: "1.25.0"}}
-	s := NewServer(defaultConfig, "/", images, checker)
+	s := NewServer(defaultConfig, Options{Root: "/", Images: images, Checker: checker})
 	ts := httptest.NewServer(s.Handler())
 	defer ts.Close()
 	s.mu.Lock()
@@ -401,7 +401,9 @@ func TestServeAcceptsOnlyLocalhostAndStops(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	served := make(chan error, 1)
-	go func() { served <- NewServer(defaultConfig, "/", nil, &fakeChecker{}).Serve(ctx, ln) }()
+	go func() {
+		served <- NewServer(defaultConfig, Options{Root: "/", Images: nil, Checker: &fakeChecker{}}).Serve(ctx, ln)
+	}()
 
 	url := "http://" + ln.Addr().String()
 	for host, want := range map[string]int{
@@ -475,5 +477,19 @@ func TestSaveErrorShowsRelativePaths(t *testing.T) {
 	code, body := do(t, ts, http.MethodPost, "/api/save", "")
 	if code != http.StatusInternalServerError || !strings.Contains(body, "can't update tools in docker-compose.yml:") {
 		t.Errorf("got %d %s, want an error naming docker-compose.yml relative to the scanned directory", code, body)
+	}
+}
+
+func TestStateListsSkippedFiles(t *testing.T) {
+	root := filepath.FromSlash("/stacks")
+	skipped := []error{fmt.Errorf("%s: yaml: line 3: did not find expected key", filepath.Join(root, "bad", "compose.yml"))}
+	st := NewServer(defaultConfig, Options{Root: root, Skipped: skipped, Checker: &fakeChecker{}}).snapshot()
+
+	want := []string{filepath.Join("bad", "compose.yml") + ": yaml: line 3: did not find expected key"}
+	if !slices.Equal(st.Skipped, want) {
+		t.Errorf("got skipped %q, want %q", st.Skipped, want)
+	}
+	if data, _ := json.Marshal(NewServer(defaultConfig, Options{Root: root, Checker: &fakeChecker{}}).snapshot()); !strings.Contains(string(data), `"skipped":[]`) {
+		t.Errorf("state without skipped files should have an empty list: %s", data)
 	}
 }

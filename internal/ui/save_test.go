@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -94,5 +95,36 @@ func TestSaveChangesShowsTheResult(t *testing.T) {
 	}
 	if want := strings.Replace(content, "nginx:1.25.0", "nginx:1.25.5", 1); fileContent() != want {
 		t.Errorf("compose file is\n%s\nwant\n%s", fileContent(), want)
+	}
+}
+
+func TestFailedCheckShowsTheError(t *testing.T) {
+	r := NewRoot(&config.Config{AutoSelectMax: "major"})
+	r.app.SetRoot(r.pages, true)
+	r.images = []compose.ContainerImage{{ServiceName: "web", ImageName: "nginx", CurrentVersion: "1.25.0"}}
+	r.checkStatus[0] = CheckStateFailed
+	r.checkErrors[0] = "listing tags: UNAUTHORIZED: authentication required"
+	r.refreshTable()
+	if shown := screenText(t, r); !strings.Contains(shown, "check failed") {
+		t.Errorf("the table doesn't show that the check failed:\n%s", shown)
+	}
+
+	r.selectRow(1)
+	if shown := screenText(t, r); !strings.Contains(shown, "Couldn't check web") || !strings.Contains(shown, "authentication required") {
+		t.Errorf("Enter on a failed row doesn't show why:\n%s", shown)
+	}
+}
+
+func TestSkippedFilesAreShownAtStart(t *testing.T) {
+	r := NewRoot(&config.Config{AutoSelectMax: "major"})
+	r.app.SetRoot(r.pages, true)
+	r.showSkipped([]error{errors.New("bad/docker-compose.yml: yaml: line 1: did not find expected key")})
+
+	if shown := screenText(t, r); !strings.Contains(shown, "1 compose file couldn't be read") || !strings.Contains(shown, "bad/docker-compose.yml") {
+		t.Errorf("the screen doesn't list the skipped file:\n%s", shown)
+	}
+	r.pages.InputHandler()(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone), func(tview.Primitive) {})
+	if r.dialogOpen() {
+		t.Error("Enter didn't close the dialog shown before the table was drawn")
 	}
 }

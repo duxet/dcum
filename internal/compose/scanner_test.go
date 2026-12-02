@@ -428,3 +428,42 @@ func TestScanner_SortsServices(t *testing.T) {
 		}
 	}
 }
+
+func TestScanner_Skipped(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "bad"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	badPath := filepath.Join(dir, "bad", "docker-compose.yml")
+	if err := os.WriteFile(badPath, []byte("services:\n  web:\n    image: nginx:1.25.0\n   ports: [80\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "docker-compose.yml"), []byte("services:\n  web:\n    image: nginx:1.25.0\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	s := NewScanner([]string{})
+	images, err := s.Scan(dir)
+	if err != nil {
+		t.Fatalf("Scan failed: %v", err)
+	}
+	if len(images) != 1 {
+		t.Errorf("Expected the readable file's image, got %v", images)
+	}
+	skipped := s.Skipped()
+	if len(skipped) != 1 || !strings.HasPrefix(skipped[0].Error(), badPath+": ") {
+		t.Fatalf("Expected one error starting with %s, got %v", badPath, skipped)
+	}
+	t.Logf("skipped: %v", skipped[0])
+
+	// The next scan starts over.
+	if err := os.Remove(badPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Scan(dir); err != nil {
+		t.Fatalf("Scan failed: %v", err)
+	}
+	if len(s.Skipped()) != 0 {
+		t.Errorf("Expected no skipped files after removing the bad one, got %v", s.Skipped())
+	}
+}

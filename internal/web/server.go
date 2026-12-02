@@ -54,6 +54,7 @@ type Server struct {
 
 	mu       sync.Mutex
 	images   []compose.ContainerImage
+	skipped  []string     // compose files that couldn't be read, and why
 	checks   []imageCheck // indexed like images
 	checking bool
 	done     int // images checked in the current or last check
@@ -66,20 +67,36 @@ type imageCheck struct {
 	err    string
 }
 
-// NewServer returns a server for the images found by scanning root.
-func NewServer(cfg *config.Config, root string, images []compose.ContainerImage, checker UpdateChecker) *Server {
+// Options are what a Server serves.
+type Options struct {
+	// Root is the directory that was scanned. Paths are shown relative to it.
+	Root string
+	// Images are the images found in the compose files.
+	Images []compose.ContainerImage
+	// Skipped has an error for each compose file that couldn't be read.
+	Skipped []error
+	// Checker looks up updates.
+	Checker UpdateChecker
+}
+
+// NewServer returns a server for the images in opts.
+func NewServer(cfg *config.Config, opts Options) *Server {
 	autoSelectMax, ok := ui.ParseUpdateLevel(cfg.AutoSelectMax)
 	if !ok {
 		autoSelectMax = ui.UpdateLevelMajor
 	}
 	s := &Server{
-		root:          root,
-		checker:       checker,
+		root:          opts.Root,
+		checker:       opts.Checker,
 		autoSelectMax: autoSelectMax,
 		showContainer: cfg.UI.ShowContainer,
-		images:        slices.Clone(images),
-		checks:        make([]imageCheck, len(images)),
+		images:        slices.Clone(opts.Images),
+		checks:        make([]imageCheck, len(opts.Images)),
 		watchers:      make(map[chan struct{}]struct{}),
+	}
+	s.skipped = make([]string, len(opts.Skipped))
+	for i, err := range opts.Skipped {
+		s.skipped[i] = s.relativePaths(err.Error())
 	}
 	for i := range s.checks {
 		s.checks[i].status = statusPending
@@ -238,6 +255,7 @@ func (s *Server) notify() {
 type state struct {
 	Root          string       `json:"root"`
 	ShowContainer bool         `json:"showContainer"`
+	Skipped       []string     `json:"skipped"`
 	Checking      bool         `json:"checking"`
 	Done          int          `json:"done"`
 	Total         int          `json:"total"`
@@ -271,6 +289,7 @@ func (s *Server) snapshot() state {
 	st := state{
 		Root:          s.root,
 		ShowContainer: s.showContainer,
+		Skipped:       slices.Clone(s.skipped),
 		Checking:      s.checking,
 		Done:          s.done,
 		Total:         s.total,
@@ -295,6 +314,12 @@ func (s *Server) snapshot() state {
 		}
 	}
 	return st
+}
+
+// relativePaths shortens the paths in a message to be relative to the
+// scanned directory, like the table shows them.
+func (s *Server) relativePaths(message string) string {
+	return strings.ReplaceAll(message, s.root+string(filepath.Separator), "")
 }
 
 func (s *Server) relPath(path string) string {
@@ -411,8 +436,7 @@ func (s *Server) handleSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := compose.NewScanner(nil).UpdateImages(s.images); err != nil {
-		// Show paths relative to the scanned directory, like the table does.
-		writeError(w, http.StatusInternalServerError, strings.ReplaceAll(err.Error(), s.root+string(filepath.Separator), ""))
+		writeError(w, http.StatusInternalServerError, s.relativePaths(err.Error()))
 		return
 	}
 	// Look up the updates that are left, but don't select them: saving again

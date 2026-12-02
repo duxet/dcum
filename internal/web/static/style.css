@@ -213,6 +213,24 @@ main {
   background: var(--major-bg);
 }
 
+.notice {
+  margin: 0 0 16px;
+  padding: 10px 14px;
+  border: 1px solid var(--minor);
+  border-radius: 8px;
+  background: var(--minor-bg);
+}
+
+.notice ul {
+  margin: 6px 0 0;
+  padding-left: 20px;
+}
+
+.notice li {
+  font: 12.5px/1.5 var(--mono);
+  overflow-wrap: anywhere;
+}
+
 .card {
   overflow: hidden;
   border: 1px solid var(--border);

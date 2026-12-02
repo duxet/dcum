@@ -35,6 +35,7 @@ type ContainerImage struct {
 // Scanner scans directories for docker-compose files.
 type Scanner struct {
 	excludePatterns []string
+	skipped         []error
 }
 
 func NewScanner(excludePatterns []string) *Scanner {
@@ -43,9 +44,16 @@ func NewScanner(excludePatterns []string) *Scanner {
 	}
 }
 
+// Skipped returns an error for each compose file that the last Scan
+// couldn't read. Each error starts with the file's path.
+func (s *Scanner) Skipped() []error {
+	return s.skipped
+}
+
 // Scan walks the directory tree and finds all docker-compose files and their images.
 func (s *Scanner) Scan(rootDir string) ([]ContainerImage, error) {
 	var images []ContainerImage
+	s.skipped = nil
 
 	err := filepath.Walk(rootDir, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -76,9 +84,8 @@ func (s *Scanner) Scan(rootDir string) ([]ContainerImage, error) {
 		if isComposeFile(info.Name()) {
 			imgs, err := parseComposeFile(path)
 			if err != nil {
-				// We log scanning errors but continue scanning other files
-				// In a real app we might want to collect these errors
-				fmt.Fprintf(os.Stderr, "Error parsing %s: %v\n", path, err)
+				// Keep scanning the other files.
+				s.skipped = append(s.skipped, fmt.Errorf("%s: %w", path, err))
 				return nil
 			}
 			images = append(images, imgs...)
