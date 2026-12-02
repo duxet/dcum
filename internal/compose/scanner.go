@@ -198,6 +198,10 @@ func extractRawImagesFromYAML(path string) map[string]string {
 	return res
 }
 
+// allProfiles loads the services of every profile. Without it, services with
+// a profiles: list are left out unless COMPOSE_PROFILES names one of them.
+var allProfiles = cli.WithProfiles([]string{"*"})
+
 func parseComposeFile(path string) ([]ContainerImage, error) {
 	// 1. Load project WITH interpolation (correctly loading .env)
 	opts, err := cli.NewProjectOptions([]string{path},
@@ -205,6 +209,7 @@ func parseComposeFile(path string) ([]ContainerImage, error) {
 		cli.WithDotEnv,
 		cli.WithOsEnv,
 		cli.WithConsistency(false),
+		allProfiles,
 		cli.WithLoadOptions(func(o *loader.Options) {
 			o.SkipValidation = true
 			o.SkipConsistencyCheck = true
@@ -222,6 +227,7 @@ func parseComposeFile(path string) ([]ContainerImage, error) {
 			cli.WithDotEnv,
 			cli.WithOsEnv,
 			cli.WithConsistency(false),
+			allProfiles,
 			cli.WithLoadOptions(func(o *loader.Options) {
 				o.SkipValidation = true
 				o.SkipConsistencyCheck = true
@@ -245,6 +251,7 @@ func parseComposeFile(path string) ([]ContainerImage, error) {
 	optsNoInt, err := cli.NewProjectOptions([]string{path},
 		cli.WithInterpolation(false),
 		cli.WithConsistency(false),
+		allProfiles,
 		cli.WithLoadOptions(func(o *loader.Options) {
 			o.SkipValidation = true
 			o.SkipConsistencyCheck = true

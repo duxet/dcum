@@ -429,6 +429,41 @@ func TestScanner_SortsServices(t *testing.T) {
 	}
 }
 
+func TestScanner_ListsServicesInProfiles(t *testing.T) {
+	// Whatever profiles are active, every service is listed.
+	t.Setenv("COMPOSE_PROFILES", "other")
+	dir := t.TempDir()
+	content := `services:
+  web:
+    image: nginx:1.25.0
+  debug:
+    image: busybox:1.36.0
+    profiles: [debug]
+  tools:
+    image: alpine:${ALPINE_VERSION}
+    profiles: [tools, debug]
+`
+	if err := os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("ALPINE_VERSION=3.19.0\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	images, err := NewScanner([]string{}).Scan(dir)
+	if err != nil {
+		t.Fatalf("Scan failed: %v", err)
+	}
+	var got []string
+	for _, img := range images {
+		got = append(got, img.ServiceName+"="+img.ImageName+":"+img.CurrentVersion+" "+img.EnvVarName)
+	}
+	want := []string{"debug=busybox:1.36.0 ", "tools=alpine:3.19.0 ALPINE_VERSION", "web=nginx:1.25.0 "}
+	if !slices.Equal(got, want) {
+		t.Fatalf("Expected %q, got %q", want, got)
+	}
+}
+
 func TestScanner_Skipped(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "bad"), 0755); err != nil {
