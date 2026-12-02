@@ -35,7 +35,7 @@ Updates above this level are still listed and can be selected manually with Ente
 
 ## Using Environment Variables
 
-You can also configure dcum using environment variables with the `DCUM_` prefix:
+You can also configure dcum using environment variables with the `DCUM_` prefix. Nested settings use underscores: `ui.show_container` is `DCUM_UI_SHOW_CONTAINER`.
 
 ```bash
 # Set exclusion patterns via environment variable
@@ -46,6 +46,9 @@ export DCUM_AUTOSELECT_MAX=minor
 
 # Check the registries on every start
 export DCUM_CACHE_TTL=0
+
+# Show container names
+export DCUM_UI_SHOW_CONTAINER=true
 
 # Run dcum
 ./dcum

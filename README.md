@@ -75,6 +75,15 @@ dcum reuses the updates it found in the registries for `cache_ttl` (default `1h`
 cache_ttl: 12h
 ```
 
+### Container Names
+
+Set `ui.show_container` to `true` to show each service's `container_name` in an extra column:
+
+```yaml
+ui:
+  show_container: true
+```
+
 See `dcum.yaml.example` for a complete configuration example.
 
 ## Labels

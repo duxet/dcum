@@ -60,7 +60,9 @@ func Load() (*Config, error) {
 	viper.SetDefault("ui.show_container", false)
 
 	// Allow environment variables with DCUM_ prefix
+	// Nested keys use underscores: ui.show_container is DCUM_UI_SHOW_CONTAINER.
 	viper.SetEnvPrefix("DCUM")
+	viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	viper.AutomaticEnv()
 
 	// Read config file (it's OK if it doesn't exist)

@@ -87,3 +87,16 @@ func TestLoadCacheTTLInvalid(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadNestedSettingFromEnv(t *testing.T) {
+	isolate(t)
+	t.Setenv("DCUM_UI_SHOW_CONTAINER", "true")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !cfg.UI.ShowContainer {
+		t.Error("expected DCUM_UI_SHOW_CONTAINER=true to set ui.show_container")
+	}
+}

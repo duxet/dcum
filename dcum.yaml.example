@@ -26,3 +26,7 @@ autoselect_max: major
 # How long updates found in the registries are reused before dcum looks them
 # up again, e.g. 30m or 12h. 0 checks the registries on every start.
 cache_ttl: 1h
+
+# Show each service's container_name in an extra column.
+ui:
+  show_container: false
