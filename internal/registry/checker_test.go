@@ -192,6 +192,55 @@ func TestSameVariant(t *testing.T) {
 	}
 }
 
+func TestSamePrecision(t *testing.T) {
+	for _, tc := range []struct {
+		current, candidate string
+		want               bool
+	}{
+		{"16", "17", true},
+		{"16", "17.2", false},
+		{"16.4", "17", false},
+		{"16.4", "16.5", true},
+		{"1.21", "1.21.6", false},
+		{"v2.10.4", "v2.10.7", true},
+		{"7.0-alpine", "7.2-alpine", true},
+		{"7.0-alpine", "7.2.4-alpine", false},
+		{"4.0.0-ls123", "4.0.1-ls124", true},
+		{"v3.0.0-rc1", "v3.0.0", true},
+	} {
+		if got := samePrecision(tc.current, tc.candidate); got != tc.want {
+			t.Errorf("samePrecision(%q, %q) = %v, want %v", tc.current, tc.candidate, got, tc.want)
+		}
+	}
+}
+
+func TestGetUpdateCandidatesKeepsPrecision(t *testing.T) {
+	postgres := []string{"16", "16.4", "16.5", "16.5.1", "17", "17.2", "18-alpine"}
+	nginx := []string{"1.21", "1.21.0", "1.21.6", "1.27", "1.27.3"}
+	for _, tc := range []struct {
+		current, include string
+		tags             []string
+		want             UpdateCandidates
+	}{
+		{"16", "", postgres, UpdateCandidates{Major: "17"}},
+		{"16.4", "", postgres, UpdateCandidates{Minor: "16.5", Major: "17.2"}},
+		{"1.21", "", nginx, UpdateCandidates{Minor: "1.27"}},
+		{"1.21.0", "", nginx, UpdateCandidates{Patch: "1.21.6", Minor: "1.27.3"}},
+		// An include regex decides which tags count.
+		{"16", `^\d+\.\d+$`, postgres, UpdateCandidates{Minor: "16.5", Major: "17.2"}},
+	} {
+		c := newChecker("", time.Hour)
+		fakeTags(c, tc.tags...)
+		got, err := c.GetUpdateCandidates("library/image", tc.current, tc.include, "", "", false)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.current, err)
+		}
+		if got != tc.want {
+			t.Errorf("%s (include %q): got %+v, want %+v", tc.current, tc.include, got, tc.want)
+		}
+	}
+}
+
 func TestGetUpdateCandidatesKeepsVariant(t *testing.T) {
 	tags := []string{"7.0.0-alpine", "7.0.15-alpine", "7.0.15", "7.4.1-alpine", "7.4.1", "7.4.1-alpine3.20", "8.0.0-alpine", "8.0.0", "8.2.0-rc1-alpine"}
 	for _, tc := range []struct {
