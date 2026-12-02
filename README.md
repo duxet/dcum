@@ -16,6 +16,8 @@ Run `dcum --version` to see which version you have.
 
 Run dcum to start the UI. App will automatically find all docker-compose files in the current directory and subdirectories. All found container images will be displayed in a table. For each record you will be able to pick the version you want to upgrade to. After you have selected the versions you want to upgrade to, you can apply the changes.
 
+If the table is wider than the terminal, dcum shortens the widest columns so that the versions stay visible: a path then shows only the directory of its compose file, and `…` replaces leading directories, or the registry of an image, as needed. Widen the terminal to see them in full.
+
 Saving changes only the services you selected: their `image:` in the compose file, or the variable in the `.env` file that their version comes from. If dcum can't change one of them, for example because its version comes from a variable that isn't set in a `.env` file, it saves nothing and tells you why.
 
 To check private images, dcum uses the credentials you saved with `docker login`, like `docker pull` does.

@@ -85,6 +85,7 @@ func NewRoot(cfg *config.Config) *Root {
 		displayedIndices: []int{},
 	}
 	r.setLayout(false)
+	table.SetBoxResizeFunc(r.refreshTable) // to fit the columns to the new width
 	return r
 }
 
@@ -638,6 +639,7 @@ func (r *Root) refreshTable() {
 			col++
 		}
 	}
+	fitColumns(r.table)
 }
 
 func truncateVersion(v string) string {

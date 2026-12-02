@@ -13,16 +13,23 @@ import (
 	"github.com/rivo/tview"
 )
 
-// screenText draws r on a simulated screen and returns what it shows.
+// screenText draws r on a simulated 120x30 screen and returns what it shows.
 func screenText(t *testing.T, r *Root) string {
+	t.Helper()
+	return screenTextSized(t, r, 120, 30)
+}
+
+// screenTextSized draws r on a simulated screen of the given size and
+// returns what it shows.
+func screenTextSized(t *testing.T, r *Root, width, height int) string {
 	t.Helper()
 	screen := tcell.NewSimulationScreen("UTF-8")
 	if err := screen.Init(); err != nil {
 		t.Fatal(err)
 	}
 	defer screen.Fini()
-	screen.SetSize(120, 30)
-	r.pages.SetRect(0, 0, 120, 30)
+	screen.SetSize(width, height)
+	r.pages.SetRect(0, 0, width, height)
 	r.pages.Draw(screen)
 	screen.Show()
 
