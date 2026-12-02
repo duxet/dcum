@@ -9,8 +9,9 @@ import (
 )
 
 const (
-	oldDigest = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
-	newDigest = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+	oldDigest   = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	newDigest   = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+	otherDigest = "sha256:3333333333333333333333333333333333333333333333333333333333333333"
 )
 
 // fakeDigests makes saving look up digests with lookup instead of asking a
@@ -89,6 +90,23 @@ func TestUpdateImagesDigestPinned(t *testing.T) {
 	// Services with the same image and version share one lookup.
 	if want := []string{"redis:7.2.5"}; strings.Join(*lookups, ",") != strings.Join(want, ",") {
 		t.Errorf("looked up %v, want %v", *lookups, want)
+	}
+
+	// The saved images are pinned to the new digest, so that they can be
+	// saved again, as the UIs do after looking up the updates that are left.
+	for i := range images {
+		if images[i].ServiceName != "web" && images[i].Digest != newDigest {
+			t.Errorf("%s: got digest %s after saving, want %s", images[i].ServiceName, images[i].Digest, newDigest)
+		}
+		images[i].CurrentVersion, images[i].NewVersion = images[i].NewVersion, ""
+	}
+	fakeDigests(t, func(image, tag string) (string, error) { return otherDigest, nil })
+	selectVersions(t, images, map[string]string{"cache": "7.2.6"})
+	if err := NewScanner(nil).UpdateImages(images); err != nil {
+		t.Fatalf("saving again: %v", err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(dir, "compose.yaml")); !strings.Contains(string(data), "image: redis:7.2.6@"+otherDigest+"\n") {
+		t.Errorf("saving again didn't update cache:\n%s", data)
 	}
 }
 

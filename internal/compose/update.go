@@ -21,8 +21,9 @@ var lookupDigest = registry.Digest
 // UpdateImages writes the selected version (NewVersion) of each image to its
 // compose file, or to the .env file its version comes from. Images pinned to
 // a digest get the digest of the new version, which it looks up in their
-// registry. It changes only the selected services. If any of them can't be
-// updated, it writes nothing and returns an error that says why.
+// registry; once saved, their Digest is that digest. It changes only the
+// selected services. If any of them can't be updated, it writes nothing and
+// returns an error that says why.
 func (s *Scanner) UpdateImages(images []ContainerImage) error {
 	type file struct {
 		env    bool
@@ -72,6 +73,13 @@ func (s *Scanner) UpdateImages(images []ContainerImage) error {
 	for _, path := range paths {
 		if err := os.WriteFile(path, []byte(updated[path]), 0644); err != nil {
 			return fmt.Errorf("writing file %s: %w", path, err)
+		}
+	}
+	// Keep the images in step with their files, so that they can be saved
+	// again.
+	for i, img := range images {
+		if img.NewVersion != "" && img.Digest != "" {
+			images[i].Digest = digests[img.ImageName+":"+img.NewVersion]
 		}
 	}
 	return nil
