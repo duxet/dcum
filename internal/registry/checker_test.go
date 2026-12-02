@@ -214,6 +214,35 @@ func TestGetUpdateCandidatesKeepsVariant(t *testing.T) {
 	}
 }
 
+func TestGetUpdateCandidatesSkipsDateTags(t *testing.T) {
+	// Like alpine on Docker Hub, which also has snapshot tags named after dates.
+	alpine := []string{"latest", "edge", "3.19.0", "3.19.9", "3.20.0", "3.24.4", "20240315", "20251224", "20261128"}
+	calendar := []string{"2024.1.0", "2024.1.6", "2024.12.5", "2025.1.0", "2026.11.3"}
+	for _, tc := range []struct {
+		name, image, current, include string
+		tags                          []string
+		want                          UpdateCandidates
+	}{
+		{"date tags aren't a major update", "alpine", "3.19.0", "", alpine, UpdateCandidates{Patch: "3.19.9", Minor: "3.24.4"}},
+		{"normal major update among date tags", "alpine", "3.19.0", "", append([]string{"4.0.0", "4.1.2"}, alpine...), UpdateCandidates{Patch: "3.19.9", Minor: "3.24.4", Major: "4.1.2"}},
+		{"calendar versions", "homeassistant/home-assistant", "2024.1.0", "", calendar, UpdateCandidates{Patch: "2024.1.6", Minor: "2024.12.5", Major: "2026.11.3"}},
+		{"date tag updates to a later date", "alpine", "20240315", "", alpine, UpdateCandidates{Major: "20261128"}},
+		{"include label decides", "alpine", "3.19.0", `^\d+(\.\d+)*$`, alpine, UpdateCandidates{Patch: "3.19.9", Minor: "3.24.4", Major: "20261128"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newChecker("", time.Hour)
+			fakeTags(c, tc.tags...)
+			got, err := c.GetUpdateCandidates(tc.image, tc.current, tc.include, "", "", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Errorf("%s:%s: got %+v, want %+v", tc.image, tc.current, got, tc.want)
+			}
+		})
+	}
+}
+
 // fakeRegistry serves the tags of team/app and returns that image's name.
 // With a user, it requires those basic auth credentials. With hang, it
 // doesn't answer the tag list.

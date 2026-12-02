@@ -25,7 +25,7 @@ const lookupTimeout = 30 * time.Second
 
 // cacheVersion is part of every cache key. Change it when the way candidates
 // are chosen changes, so that results cached by older versions aren't used.
-const cacheVersion = "2"
+const cacheVersion = "3"
 
 // Checker checks for updates in container registries.
 type Checker struct {
@@ -192,6 +192,11 @@ func sameVariant(current, candidate string) bool {
 	return candidateSuffix == currentSuffix || (candidateSuffix == "" && preRelease.MatchString(currentSuffix))
 }
 
+// calendarMajor is the smallest major version that is taken for a year or a
+// date, as in 2024.1.0 or alpine's snapshot tag 20261128, rather than for an
+// ordinary version number.
+const calendarMajor = 1000
+
 // GetUpdateCandidates returns the latest patch, minor, and major versions for a given image.
 func (c *Checker) GetUpdateCandidates(imageName, currentVersion string, includeRegex, excludeRegex, transformExpr string, forceRefresh bool) (UpdateCandidates, error) {
 	cacheKey := cacheVersion + "|" + imageName + "|" + currentVersion + "|" + includeRegex + "|" + excludeRegex + "|" + transformExpr
@@ -278,6 +283,13 @@ func (c *Checker) GetUpdateCandidates(imageName, currentVersion string, includeR
 			// Without an include regex, only consider tags like the current
 			// one, so that an update keeps the image variant, such as -alpine.
 			if includeFilter == nil && !sameVariant(transformedCurrent, transformedTag) {
+				continue
+			}
+			// Without an include regex, skip tags whose major version is a
+			// year or a date, like alpine's 20261128 snapshots, if the current
+			// one is an ordinary version like 3.19.0. Calendar versions like
+			// 2024.1.0 still update to 2025.1.0, since both are large.
+			if includeFilter == nil && currentV.Major() < calendarMajor && v.Major() >= calendarMajor {
 				continue
 			}
 			parsedVersions = append(parsedVersions, versionMapping{

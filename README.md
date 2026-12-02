@@ -116,7 +116,7 @@ Update checks can be tuned per service with labels in your compose files:
 
 The `wud.*` labels follow the [What's Up Docker](https://getwud.github.io/wud/) format.
 
-Without `wud.tag.include`, dcum only suggests tags like the current one, so an update keeps the image variant: `redis:7.0.0-alpine` only gets other `-alpine` tags, and `traefik:v2.10.4` only `v` tags. A pre-release such as `-rc1` can also update to the release. Use `wud.tag.include` to choose tags yourself.
+Without `wud.tag.include`, dcum only suggests tags like the current one, so an update keeps the image variant: `redis:7.0.0-alpine` only gets other `-alpine` tags, and `traefik:v2.10.4` only `v` tags. A pre-release such as `-rc1` can also update to the release. Tags with a major version of 1000 or more, like alpine's date tags such as `20261128`, are only suggested if the current major version is that large too: `alpine:3.19.0` doesn't get them as a major update, but a calendar version like `2024.1.0` still updates to `2025.1.0`. Use `wud.tag.include` to choose tags yourself.
 
 ### Limiting automatic selection
 
