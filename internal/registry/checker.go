@@ -25,7 +25,7 @@ const lookupTimeout = 30 * time.Second
 
 // cacheVersion is part of every cache key. Change it when the way candidates
 // are chosen changes, so that results cached by older versions aren't used.
-const cacheVersion = "2"
+const cacheVersion = "3"
 
 // Checker checks for updates in container registries.
 type Checker struct {
@@ -179,6 +179,23 @@ func variant(tag string) (prefix, suffix string) {
 	return m[1], digitRun.ReplaceAllString(m[3], "#")
 }
 
+// precision returns how many numbers the version in a tag has: 1 for "16",
+// 2 for "1.21-alpine" and 3 for "v2.10.4".
+func precision(tag string) int {
+	m := versionTag.FindStringSubmatch(tag)
+	if m == nil {
+		return 0
+	}
+	return strings.Count(m[2], ".") + 1
+}
+
+// samePrecision reports whether candidate has as many version numbers as
+// current, so that an update doesn't change how precise a tag is:
+// postgres:16 updates to 17, not 17.2, and nginx:1.21 to 1.27, not 1.27.3.
+func samePrecision(current, candidate string) bool {
+	return precision(current) == precision(candidate)
+}
+
 // sameVariant reports whether candidate is the same kind of tag as current,
 // so that an update doesn't switch the image variant: 7.0.0-alpine only
 // updates to other -alpine tags. A pre-release such as -rc1 may also update to
@@ -276,8 +293,9 @@ func (c *Checker) GetUpdateCandidates(imageName, currentVersion string, includeR
 			}
 
 			// Without an include regex, only consider tags like the current
-			// one, so that an update keeps the image variant, such as -alpine.
-			if includeFilter == nil && !sameVariant(transformedCurrent, transformedTag) {
+			// one, so that an update keeps the image variant, such as -alpine,
+			// and doesn't pin a tag like 16 to 17.2.
+			if includeFilter == nil && (!sameVariant(transformedCurrent, transformedTag) || !samePrecision(transformedCurrent, transformedTag)) {
 				continue
 			}
 			parsedVersions = append(parsedVersions, versionMapping{
