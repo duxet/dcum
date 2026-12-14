@@ -470,17 +470,21 @@ func (r *Root) selectRow(row int) {
 		r.showError("Couldn't check "+r.images[idx].ServiceName, r.checkErrors[idx])
 		return
 	case CheckStateNotVersion:
-		r.showError("Can't check "+r.images[idx].ServiceName, notVersionMessage(r.images[idx]))
+		r.showError("Can't check "+r.images[idx].ServiceName, NotVersionMessage(r.images[idx]))
 		return
 	}
 	r.cycleVersion(idx)
 	r.refreshTable()
 }
 
-// notVersionMessage explains why an image with a tag like latest isn't
+// NotVersionMessage explains why an image with a tag like latest isn't
 // checked for updates.
-func notVersionMessage(img compose.ContainerImage) string {
-	return fmt.Sprintf("%s isn't a version number like 1.2.3, so dcum can't tell which tags of %s are newer. Use a version tag, or turn this one into a version with the wud.tag.transform label.", img.CurrentVersion, img.ImageName)
+func NotVersionMessage(img compose.ContainerImage) string {
+	// Tags can't contain colons, so this is a digest, like sha256:….
+	if strings.Contains(img.CurrentVersion, ":") {
+		return fmt.Sprintf("%s is pinned to a digest without a tag, so dcum can't tell which version it is. Put the version tag before the digest, like %s:1.2.3@sha256:…, so that dcum can check it.", img.ImageName, img.ImageName)
+	}
+	return fmt.Sprintf("%s isn't a version dcum understands, like 1.2.3, so dcum can't tell which tags of %s are newer. Use a version tag, or turn this one into a version with the wud.tag.transform label.", img.CurrentVersion, img.ImageName)
 }
 
 // showSkipped lists the compose files that couldn't be read, if any.

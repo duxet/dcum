@@ -74,7 +74,7 @@ type Server struct {
 
 type imageCheck struct {
 	status string
-	err    string
+	err    string // why the check failed, or why the image can't be checked
 }
 
 // Options are what a Server serves.
@@ -254,7 +254,7 @@ func (s *Server) checkGroup(g ui.ImageGroup, force, autoSelect bool) {
 	defer s.mu.Unlock()
 	for _, i := range g.Indices {
 		if errors.Is(err, registry.ErrNotVersion) {
-			s.checks[i] = imageCheck{status: statusNotVersion}
+			s.checks[i] = imageCheck{status: statusNotVersion, err: ui.NotVersionMessage(s.images[i])}
 			continue
 		}
 		if err != nil {

@@ -22,7 +22,7 @@ Images pinned to a digest, like `redis:7.2.4@sha256:…`, stay pinned: dcum chec
 
 To check private images, dcum uses the credentials you saved with `docker login`, like `docker pull` does.
 
-Images whose tag isn't a version number, like `latest` or `edge`, show as "not a version": dcum can't tell which of their tags are newer. Use a version tag, or turn the tag into a version with the `wud.tag.transform` label (see [Labels](#labels)).
+Images whose tag isn't a version number, like `latest` or `edge`, show as "not a version": dcum can't tell which of their tags are newer. Use a version tag, or turn the tag into a version with the `wud.tag.transform` label (see [Labels](#labels)). Images pinned only to a digest, like `redis@sha256:…`, show the same way: put the version tag before the digest, like `redis:7.2.4@sha256:…`, to check them.
 
 ## Web UI
 

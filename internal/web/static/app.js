@@ -142,7 +142,7 @@ function updateCell(img) {
     td.append(el('span', {
       className: 'status',
       textContent: 'Not a version',
-      title: `${img.current} isn't a version number like 1.2.3, so dcum can't tell which tags are newer. Use a version tag, or turn this one into a version with the wud.tag.transform label.`,
+      title: img.error,
     }));
   } else if (img.status === 'failed') {
     td.append(

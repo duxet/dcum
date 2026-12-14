@@ -128,7 +128,7 @@ func TestNonVersionTagIsExplained(t *testing.T) {
 	}
 
 	r.selectRow(1)
-	if shown := screenText(t, r); !strings.Contains(shown, "Can't check tools") || !strings.Contains(shown, "latest isn't a version number") {
+	if shown := screenText(t, r); !strings.Contains(shown, "Can't check tools") || !strings.Contains(shown, "latest isn't a version dcum understands") {
 		t.Errorf("Enter on the row doesn't explain why it isn't checked:\n%s", shown)
 	}
 	if r.images[0].NewVersion != "" {
@@ -236,5 +236,21 @@ func TestSaveChecksTheSavedServicesAgain(t *testing.T) {
 	}
 	if want := "services:\n  api:\n    image: " + image + ":1.0.0\n  web:\n    image: " + image + ":1.0.1\n"; string(data) != want {
 		t.Errorf("compose file is\n%s\nwant\n%s", data, want)
+	}
+}
+
+func TestNotVersionMessage(t *testing.T) {
+	for _, tc := range []struct {
+		version, want, dontWant string
+	}{
+		{"latest", "latest isn't a version dcum understands", "digest"},
+		{"1.2.3.4", "1.2.3.4 isn't a version dcum understands", "digest"},
+		// An image pinned only to a digest needs its tag, not a transform.
+		{"sha256:0123", "redis is pinned to a digest without a tag", "wud.tag.transform"},
+	} {
+		got := NotVersionMessage(compose.ContainerImage{ImageName: "redis", CurrentVersion: tc.version})
+		if !strings.Contains(got, tc.want) || strings.Contains(got, tc.dontWant) {
+			t.Errorf("%s: got %q, want it to say %q and not %q", tc.version, got, tc.want, tc.dontWant)
+		}
 	}
 }

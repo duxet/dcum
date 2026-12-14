@@ -628,8 +628,9 @@ func TestCheckMarksTagsThatArentVersions(t *testing.T) {
 	}
 	s, ts := newServer(t, defaultConfig, "/", images, checker)
 
-	if tools := findImage(t, s.snapshot(), "tools"); tools.Status != statusNotVersion || tools.Error != "" || tools.Selected != "" {
-		t.Errorf("tools: got status %q, error %q and selection %q, want %q and nothing else", tools.Status, tools.Error, tools.Selected, statusNotVersion)
+	// The error explains why, for the page to show.
+	if tools := findImage(t, s.snapshot(), "tools"); tools.Status != statusNotVersion || !strings.Contains(tools.Error, "latest isn't a version") || tools.Selected != "" {
+		t.Errorf("tools: got status %q, error %q and selection %q, want %q with an explanation and no selection", tools.Status, tools.Error, tools.Selected, statusNotVersion)
 	}
 	if web := findImage(t, s.snapshot(), "web"); web.Status != statusDone || web.Selected != "1.25.5" {
 		t.Errorf("web: got status %q and selection %q, want the patch update", web.Status, web.Selected)
