@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -39,7 +40,9 @@ type Root struct {
 	config           *config.Config
 	autoSelectMax    UpdateLevel // Default for services without the dcum.autoselect.max label
 	filterUpdates    bool
-	displayedIndices []int // Maps table row to index in images slice
+	lookingUp        bool              // whether saving is looking up digests
+	digests          map[string]string // the digests that saving looked up
+	displayedIndices []int             // Maps table row to index in images slice
 	isChecking       bool
 	checkingMu       sync.Mutex
 	statusMessages   int // counts status bar messages, so an old one doesn't clear a newer one
@@ -331,6 +334,36 @@ func (r *Root) updateStatusBar() {
 	r.statusBar.SetText(" [bold]q[::-] Quit | [bold]s[::-] Save Changes | [bold]r[::-] Refresh | [bold]u[::-] Toggle Updates Only | [bold]Enter[::-] Cycle Version | [bold]Up/Down[::-] Navigate")
 }
 
+// lookupDigests looks up the digests that saving images needs. Tests
+// replace it.
+var lookupDigests = compose.LookupDigests
+
+// lookUpDigests looks up the digests that saving the selected images needs
+// in the background, so that the UI keeps working, then saves them. It runs
+// on the UI goroutine.
+func (r *Root) lookUpDigests() {
+	images := slices.Clone(r.images)
+	r.lookingUp = true
+	r.statusMessages++ // shown until the lookups end
+	r.statusBar.SetText("[yellow]Looking up the digests of the new versions…[-]")
+	go func() {
+		digests, err := lookupDigests(images)
+		r.app.QueueUpdateDraw(func() {
+			r.lookingUp = false
+			r.updateStatusBar()
+			if err != nil {
+				r.showError("Nothing was saved", relativePaths(err.Error()))
+				return
+			}
+			// Save what's selected now. If that needs other digests, it
+			// looks them up again.
+			r.digests = digests
+			r.saveChanges()
+			r.digests = nil
+		})
+	}()
+}
+
 func (r *Root) saveChanges() {
 	// Results of a running check would overwrite the rows saved now with
 	// suggestions for their old versions.
@@ -339,6 +372,10 @@ func (r *Root) saveChanges() {
 	r.checkingMu.Unlock()
 	if checking {
 		r.showStatus("[yellow]Wait for the update check to finish.[-]")
+		return
+	}
+	if r.lookingUp {
+		r.showStatus("[yellow]Wait for the digests to be looked up.[-]")
 		return
 	}
 
@@ -352,8 +389,14 @@ func (r *Root) saveChanges() {
 		r.showStatus("[yellow]No updates selected.[-]")
 		return
 	}
+	// Images pinned to a digest are saved with the digests of their new
+	// versions, which come from their registries.
+	if !compose.HasDigests(r.images, r.digests) {
+		r.lookUpDigests()
+		return
+	}
 	scanner := compose.NewScanner([]string{}) // No exclusion needed for saving
-	if err := scanner.UpdateImages(r.images); err != nil {
+	if err := scanner.UpdateImages(r.images, r.digests); err != nil {
 		r.showError("Nothing was saved", relativePaths(err.Error()))
 		return
 	}

@@ -4,8 +4,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 const (
@@ -14,18 +17,42 @@ const (
 	otherDigest = "sha256:3333333333333333333333333333333333333333333333333333333333333333"
 )
 
-// fakeDigests makes saving look up digests with lookup instead of asking a
-// registry, and returns the image:tag of each lookup.
-func fakeDigests(t *testing.T, lookup func(image, tag string) (string, error)) *[]string {
+// lookupLog records the image:tag of each digest lookup.
+type lookupLog struct {
+	mu      sync.Mutex
+	lookups []string
+}
+
+func (l *lookupLog) get() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Sorted(slices.Values(l.lookups))
+}
+
+// fakeDigests makes LookupDigests look up digests with lookup instead of
+// asking a registry, and records the lookups.
+func fakeDigests(t *testing.T, lookup func(image, tag string) (string, error)) *lookupLog {
 	t.Helper()
-	var lookups []string
+	log := &lookupLog{}
 	old := lookupDigest
 	lookupDigest = func(image, tag string) (string, error) {
-		lookups = append(lookups, image+":"+tag)
+		log.mu.Lock()
+		log.lookups = append(log.lookups, image+":"+tag)
+		log.mu.Unlock()
 		return lookup(image, tag)
 	}
 	t.Cleanup(func() { lookupDigest = old })
-	return &lookups
+	return log
+}
+
+// save looks up the digests that saving images needs, then saves them, like
+// the UIs do.
+func save(images []ContainerImage) error {
+	digests, err := LookupDigests(images)
+	if err != nil {
+		return err
+	}
+	return NewScanner(nil).UpdateImages(images, digests)
 }
 
 func TestSplitImage(t *testing.T) {
@@ -76,7 +103,7 @@ func TestUpdateImagesDigestPinned(t *testing.T) {
 `
 	dir, images := scan(t, map[string]string{"compose.yaml": content})
 	selectVersions(t, images, map[string]string{"cache": "7.2.5", "replica": "7.2.5", "web": "1.25.3"})
-	if err := NewScanner(nil).UpdateImages(images); err != nil {
+	if err := save(images); err != nil {
 		t.Fatal(err)
 	}
 	assertFile(t, filepath.Join(dir, "compose.yaml"), `services:
@@ -88,8 +115,8 @@ func TestUpdateImagesDigestPinned(t *testing.T) {
     image: nginx:1.25.3
 `)
 	// Services with the same image and version share one lookup.
-	if want := []string{"redis:7.2.5"}; strings.Join(*lookups, ",") != strings.Join(want, ",") {
-		t.Errorf("looked up %v, want %v", *lookups, want)
+	if got, want := lookups.get(), []string{"redis:7.2.5"}; !slices.Equal(got, want) {
+		t.Errorf("looked up %v, want %v", got, want)
 	}
 
 	// The saved images are pinned to the new digest, so that they can be
@@ -102,7 +129,7 @@ func TestUpdateImagesDigestPinned(t *testing.T) {
 	}
 	fakeDigests(t, func(image, tag string) (string, error) { return otherDigest, nil })
 	selectVersions(t, images, map[string]string{"cache": "7.2.6"})
-	if err := NewScanner(nil).UpdateImages(images); err != nil {
+	if err := save(images); err != nil {
 		t.Fatalf("saving again: %v", err)
 	}
 	if data, _ := os.ReadFile(filepath.Join(dir, "compose.yaml")); !strings.Contains(string(data), "image: redis:7.2.6@"+otherDigest+"\n") {
@@ -160,7 +187,7 @@ func TestUpdateImagesDigestPinnedRefusals(t *testing.T) {
 			if lookup == nil {
 				lookup = func(string, string) (string, error) { return newDigest, nil }
 			}
-			fakeDigests(t, lookup)
+			lookups := fakeDigests(t, lookup)
 			dir, images := scan(t, tc.files)
 			if tc.change != nil {
 				tc.change(dir)
@@ -179,14 +206,96 @@ func TestUpdateImagesDigestPinnedRefusals(t *testing.T) {
 			}
 			selectVersions(t, images, versions)
 
-			err := NewScanner(nil).UpdateImages(images)
+			err := save(images)
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("got error %v, want one containing %q", err, tc.wantErr)
+			}
+			// A save that's refused anyway doesn't wait on registries.
+			if got := lookups.get(); tc.lookup == nil && len(got) > 0 {
+				t.Errorf("looked up %v before refusing to save", got)
 			}
 			// Nothing is saved, not even the other services.
 			for name, content := range before {
 				assertFile(t, filepath.Join(dir, name), content)
 			}
 		})
+	}
+}
+
+func TestLookupDigestsRunsLookupsAtOnce(t *testing.T) {
+	// Each lookup waits until all three have started, which only works if
+	// they run at the same time.
+	var started sync.WaitGroup
+	started.Add(3)
+	fakeDigests(t, func(image, tag string) (string, error) {
+		started.Done()
+		started.Wait()
+		return "sha256:" + strings.Repeat(tag[len(tag)-1:], 64), nil
+	})
+	var compose strings.Builder
+	compose.WriteString("services:\n")
+	for _, name := range []string{"a", "b", "c"} {
+		compose.WriteString("  " + name + ":\n    image: team/" + name + ":1.0.0@" + oldDigest + "\n")
+	}
+	_, images := scan(t, map[string]string{"compose.yaml": compose.String()})
+	selectVersions(t, images, map[string]string{"a": "1.0.1", "b": "1.0.2", "c": "1.0.3"})
+
+	done := make(chan struct{})
+	var digests map[string]string
+	var err error
+	go func() {
+		defer close(done)
+		digests, err = LookupDigests(images)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the lookups ran one after another")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"team/a:1.0.1": "sha256:" + strings.Repeat("1", 64),
+		"team/b:1.0.2": "sha256:" + strings.Repeat("2", 64),
+		"team/c:1.0.3": "sha256:" + strings.Repeat("3", 64),
+	}
+	if len(digests) != len(want) {
+		t.Fatalf("got digests %v, want %v", digests, want)
+	}
+	for ref, digest := range want {
+		if digests[ref] != digest {
+			t.Errorf("got digest %s for %s, want %s", digests[ref], ref, digest)
+		}
+	}
+	if !HasDigests(images, digests) {
+		t.Error("HasDigests is false for the digests LookupDigests returned")
+	}
+}
+
+func TestLookupDigestsOnlyForPinnedImages(t *testing.T) {
+	lookups := fakeDigests(t, func(string, string) (string, error) { return newDigest, nil })
+	_, images := scan(t, map[string]string{"compose.yaml": "services:\n  cache:\n    image: redis:7.2.4@" + oldDigest + "\n  web:\n    image: nginx:1.25.0\n"})
+	selectVersions(t, images, map[string]string{"web": "1.25.3"})
+	// Saving web needs no digest, so it needs no lookup.
+	if digests, err := LookupDigests(images); err != nil || digests != nil {
+		t.Errorf("got %v, %v, want no digests", digests, err)
+	}
+	if got := lookups.get(); len(got) > 0 {
+		t.Errorf("looked up %v, want nothing", got)
+	}
+	if !HasDigests(images, nil) {
+		t.Error("HasDigests is false, but saving web needs no digest")
+	}
+	// Saving cache does.
+	selectVersions(t, images, map[string]string{"cache": "7.2.5"})
+	if HasDigests(images, nil) {
+		t.Error("HasDigests is true without the digest of redis:7.2.5")
+	}
+	if HasDigests(images, map[string]string{"redis:7.2.4": newDigest}) {
+		t.Error("HasDigests is true with the digest of another version")
+	}
+	if err := NewScanner(nil).UpdateImages(images, nil); err == nil || !strings.Contains(err.Error(), "didn't look up the digest") {
+		t.Errorf("saving without the digest: got %v, want an error", err)
 	}
 }
