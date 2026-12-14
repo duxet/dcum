@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -98,5 +99,63 @@ func TestRefreshWaitsForTheCheck(t *testing.T) {
 	}
 	if scans != 0 {
 		t.Errorf("scanned %d times during a check, want none", scans)
+	}
+}
+
+func TestRefreshScansInTheBackground(t *testing.T) {
+	gate := make(chan struct{})
+	r := NewRoot(&config.Config{AutoSelectMax: "major"})
+	r.rescan = func() ([]compose.ContainerImage, []error, error) {
+		<-gate
+		return nil, nil, nil
+	}
+	runApp(t, r)
+
+	// The UI keeps working while the files are scanned, and saving waits.
+	var shown string
+	onUI(r, func() {
+		r.refresh(nil)
+		shown = screenText(t, r)
+	})
+	if !strings.Contains(shown, "Scanning the compose files") {
+		t.Errorf("the screen doesn't say that the files are scanned:\n%s", shown)
+	}
+	onUI(r, func() {
+		r.saveChanges()
+		shown = screenText(t, r)
+	})
+	if !strings.Contains(shown, "Wait for the update check to finish.") {
+		t.Errorf("saving during the scan didn't say to wait:\n%s", shown)
+	}
+
+	close(gate)
+	waitForCheck(t, r)
+	onUI(r, func() { shown = screenText(t, r) })
+	if !strings.Contains(shown, "Save Changes") {
+		t.Errorf("the key help isn't back after the scan:\n%s", shown)
+	}
+}
+
+func TestRefreshShowsScanErrors(t *testing.T) {
+	r := NewRoot(&config.Config{AutoSelectMax: "major"})
+	r.images = []compose.ContainerImage{{ServiceName: "web", ImageName: "nginx", CurrentVersion: "1.25.0"}}
+	r.rescan = func() ([]compose.ContainerImage, []error, error) {
+		return nil, nil, errors.New("permission denied")
+	}
+	runApp(t, r)
+
+	onUI(r, func() { r.refresh(nil) })
+	waitForCheck(t, r)
+	var shown string
+	var images int
+	onUI(r, func() {
+		shown = screenText(t, r)
+		images = len(r.images)
+	})
+	if !strings.Contains(shown, "Couldn't scan the compose files") || !strings.Contains(shown, "permission denied") {
+		t.Errorf("the screen doesn't show why the scan failed:\n%s", shown)
+	}
+	if images != 1 {
+		t.Errorf("got %d images after a failed scan, want the 1 from before", images)
 	}
 }

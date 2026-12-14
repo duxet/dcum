@@ -342,30 +342,53 @@ func (r *Root) checkUpdates(checker *registry.Checker, groups []ImageGroup, tota
 	})
 }
 
-// refresh scans the compose files again, like Refresh in the web UI, and
-// checks all images for updates, ignoring cached results. It runs on the UI
-// goroutine.
+// refresh scans the compose files again in the background, like Refresh in
+// the web UI, then checks all images for updates, ignoring cached results.
+// Saving and refreshing wait for both. It runs on the UI goroutine.
 func (r *Root) refresh(checker *registry.Checker) {
 	r.checkingMu.Lock()
 	checking := r.isChecking
-	r.checkingMu.Unlock()
-	if checking {
-		r.showStatus("[yellow]Wait for the update check to finish.[-]")
-		return
+	if !checking && r.rescan != nil {
+		r.isChecking = true // saving and refreshing wait for the scan, too
 	}
-	if r.rescan != nil {
-		images, skipped, err := r.rescan()
-		if err != nil {
-			r.showError("Couldn't scan the compose files", relativePaths(err.Error()))
-			return
-		}
+	r.checkingMu.Unlock()
+	switch {
+	case checking:
+		r.showStatus("[yellow]Wait for the update check to finish.[-]")
+	case r.rescan == nil:
+		r.startCheck(checker, true)
+	default:
+		r.statusMessages++ // shown until the scan ends
+		r.statusBar.SetText("[yellow]Scanning the compose files…[-]")
+		go func() {
+			images, skipped, err := r.rescan()
+			r.app.QueueUpdateDraw(func() { r.scanned(checker, images, skipped, err) })
+		}()
+	}
+}
+
+// scanned shows what refresh found and checks the images for updates. It
+// runs on the UI goroutine.
+func (r *Root) scanned(checker *registry.Checker, images []compose.ContainerImage, skipped []error, err error) {
+	r.updateStatusBar()
+	if err == nil {
 		r.images = images
 		r.checkStatus = make(map[int]CheckState)
 		r.checkErrors = make(map[int]string)
 		r.refreshTable()
 		r.showSkipped(skipped)
 	}
-	r.startCheck(checker, true)
+	if err != nil || len(r.images) == 0 {
+		r.checkingMu.Lock()
+		r.isChecking = false
+		r.checkingMu.Unlock()
+		if err != nil {
+			r.showError("Couldn't scan the compose files", relativePaths(err.Error()))
+		}
+		return
+	}
+	// The check is already marked as running, since refresh started.
+	go r.checkUpdates(checker, GroupImages(r.images), len(r.images), true, true)
 }
 
 func (r *Root) updateStatusBar() {
