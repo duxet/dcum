@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -24,6 +25,7 @@ const (
 	CheckStateChecking
 	CheckStateDone
 	CheckStateFailed
+	CheckStateNotVersion // the tag isn't a version, so it can't be checked
 )
 
 // Root represents the UI application.
@@ -304,6 +306,11 @@ func (r *Root) checkUpdates(checker *registry.Checker, groups []ImageGroup, tota
 			// Update image data in main thread safe way
 			r.app.QueueUpdateDraw(func() {
 				for _, idx := range g.Indices {
+					if errors.Is(err, registry.ErrNotVersion) {
+						r.checkStatus[idx] = CheckStateNotVersion
+						delete(r.checkErrors, idx)
+						continue
+					}
 					if err != nil {
 						r.checkStatus[idx] = CheckStateFailed
 						r.checkErrors[idx] = err.Error()
@@ -458,12 +465,26 @@ func (r *Root) selectRow(row int) {
 		return
 	}
 	idx := r.displayedIndices[row-1]
-	if r.checkStatus[idx] == CheckStateFailed {
+	switch r.checkStatus[idx] {
+	case CheckStateFailed:
 		r.showError("Couldn't check "+r.images[idx].ServiceName, r.checkErrors[idx])
+		return
+	case CheckStateNotVersion:
+		r.showError("Can't check "+r.images[idx].ServiceName, NotVersionMessage(r.images[idx]))
 		return
 	}
 	r.cycleVersion(idx)
 	r.refreshTable()
+}
+
+// NotVersionMessage explains why an image with a tag like latest isn't
+// checked for updates.
+func NotVersionMessage(img compose.ContainerImage) string {
+	// Tags can't contain colons, so this is a digest, like sha256:….
+	if strings.Contains(img.CurrentVersion, ":") {
+		return fmt.Sprintf("%s is pinned to a digest without a tag, so dcum can't tell which version it is. Put the version tag before the digest, like %s:1.2.3@sha256:…, so that dcum can check it.", img.ImageName, img.ImageName)
+	}
+	return fmt.Sprintf("%s isn't a version dcum understands, like 1.2.3, so dcum can't tell which tags of %s are newer. Use a version tag, or turn this one into a version with the wud.tag.transform label.", img.CurrentVersion, img.ImageName)
 }
 
 // showSkipped lists the compose files that couldn't be read, if any.
@@ -661,6 +682,9 @@ func (r *Root) refreshTable() {
 		} else if state == CheckStateFailed {
 			newVerText = "check failed"
 			newVerColor = tcell.ColorRed
+		} else if state == CheckStateNotVersion {
+			newVerText = "not a version"
+			newVerColor = tcell.ColorGray
 		} else {
 			// CheckStateDone
 			if newVerText == "" {

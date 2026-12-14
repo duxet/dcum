@@ -138,6 +138,12 @@ function updateCell(img) {
     td.append(el('span', { className: 'status', textContent: 'Waiting…' }));
   } else if (img.status === 'checking') {
     td.append(el('span', { className: 'status' }, el('span', { className: 'spinner' }), 'Checking…'));
+  } else if (img.status === 'not-version') {
+    td.append(el('span', {
+      className: 'status',
+      textContent: 'Not a version',
+      title: img.error,
+    }));
   } else if (img.status === 'failed') {
     td.append(
       el('span', { className: 'status failed', textContent: 'Check failed' }),
