@@ -49,6 +49,9 @@ type Root struct {
 	isChecking       bool
 	checkingMu       sync.Mutex
 	statusMessages   int // counts status bar messages, so an old one doesn't clear a newer one
+
+	// rescan, if set, scans the compose files again on refresh.
+	rescan func() ([]compose.ContainerImage, []error, error)
 }
 
 // NewRoot creates a new UI application.
@@ -127,9 +130,11 @@ func (r *Root) updateProgressBar(current, total int) {
 
 // Render displays the list of container images in the table.
 // Render shows images and starts checking them for updates. skipped lists
-// the compose files that couldn't be read.
-func (r *Root) Render(images []compose.ContainerImage, skipped []error, checker *registry.Checker) error {
+// the compose files that couldn't be read. Refreshing calls rescan, if it
+// isn't nil, to scan the compose files again.
+func (r *Root) Render(images []compose.ContainerImage, skipped []error, checker *registry.Checker, rescan func() ([]compose.ContainerImage, []error, error)) error {
 	r.images = images
+	r.rescan = rescan
 	r.checkStatus = make(map[int]CheckState)
 	r.checkErrors = make(map[int]string)
 	r.checker = checker
@@ -165,7 +170,7 @@ func (r *Root) Render(images []compose.ContainerImage, skipped []error, checker 
 			return nil
 		}
 		if event.Rune() == 'r' {
-			r.startCheck(checker, true)
+			r.refresh(checker)
 			return nil
 		}
 		if event.Rune() == 'u' {
@@ -342,6 +347,55 @@ func (r *Root) checkUpdates(checker *registry.Checker, groups []ImageGroup, tota
 	r.app.QueueUpdateDraw(func() {
 		r.setLayout(false)
 	})
+}
+
+// refresh scans the compose files again in the background, like Refresh in
+// the web UI, then checks all images for updates, ignoring cached results.
+// Saving and refreshing wait for both. It runs on the UI goroutine.
+func (r *Root) refresh(checker *registry.Checker) {
+	r.checkingMu.Lock()
+	checking := r.isChecking
+	if !checking && r.rescan != nil {
+		r.isChecking = true // saving and refreshing wait for the scan, too
+	}
+	r.checkingMu.Unlock()
+	switch {
+	case checking:
+		r.showStatus("[yellow]Wait for the update check to finish.[-]")
+	case r.rescan == nil:
+		r.startCheck(checker, true)
+	default:
+		r.statusMessages++ // shown until the scan ends
+		r.statusBar.SetText("[yellow]Scanning the compose files…[-]")
+		go func() {
+			images, skipped, err := r.rescan()
+			r.app.QueueUpdateDraw(func() { r.scanned(checker, images, skipped, err) })
+		}()
+	}
+}
+
+// scanned shows what refresh found and checks the images for updates. It
+// runs on the UI goroutine.
+func (r *Root) scanned(checker *registry.Checker, images []compose.ContainerImage, skipped []error, err error) {
+	r.updateStatusBar()
+	if err == nil {
+		r.images = images
+		r.checkStatus = make(map[int]CheckState)
+		r.checkErrors = make(map[int]string)
+		r.refreshTable()
+		r.showSkipped(skipped)
+	}
+	if err != nil || len(r.images) == 0 {
+		r.checkingMu.Lock()
+		r.isChecking = false
+		r.checkingMu.Unlock()
+		if err != nil {
+			r.showError("Couldn't scan the compose files", relativePaths(err.Error()))
+		}
+		return
+	}
+	// The check is already marked as running, since refresh started.
+	go r.checkUpdates(checker, GroupImages(r.images), len(r.images), true, true)
 }
 
 func (r *Root) updateStatusBar() {

@@ -52,13 +52,15 @@ func Run(opts Options) error {
 		fmt.Println("No docker-compose files found or no images found in them.")
 	}
 
+	// Refreshing scans the compose files again.
+	rescan := func() ([]compose.ContainerImage, []error, error) {
+		images, err := scanner.Scan(wd)
+		return images, scanner.Skipped(), err
+	}
+
 	if opts.Web {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		rescan := func() ([]compose.ContainerImage, []error, error) {
-			images, err := scanner.Scan(wd)
-			return images, scanner.Skipped(), err
-		}
 		server := web.NewServer(cfg, web.Options{Root: wd, Images: images, Skipped: skipped, Rescan: rescan, Checker: checker})
 		return server.ListenAndServe(ctx, opts.Listen)
 	}
@@ -67,5 +69,5 @@ func Run(opts Options) error {
 
 	// Start UI rendering immediately with found images
 	// We pass the checker to UI so it can run checks asynchronously
-	return appUI.Render(images, skipped, checker)
+	return appUI.Render(images, skipped, checker, rescan)
 }

@@ -245,13 +245,13 @@ func imageEditFor(content string, services *yaml.Node, img ContainerImage, newDi
 		if strings.Contains(tag, "$") {
 			return imageEdit{}, fmt.Errorf("its version comes from %s, which dcum can't change", tag)
 		}
-		return imageEdit{}, fmt.Errorf("the file now sets its image to %s, not version %s; restart dcum to scan it again", node.Value, img.CurrentVersion)
+		return imageEdit{}, fmt.Errorf("the file now sets its image to %s, not version %s; refresh to scan it again", node.Value, img.CurrentVersion)
 	}
 	if digest != img.Digest {
 		if strings.Contains(digest, "$") {
 			return imageEdit{}, fmt.Errorf("its digest comes from %s, which dcum can't change", digest)
 		}
-		return imageEdit{}, fmt.Errorf("the file now sets its image to %s; restart dcum to scan it again", node.Value)
+		return imageEdit{}, fmt.Errorf("the file now sets its image to %s; refresh to scan it again", node.Value)
 	}
 	// Keep the name as written and the separator, ':' or '@'.
 	value := node.Value[:len(name)+1] + img.NewVersion
@@ -394,7 +394,7 @@ func setEnvVar(content, name, from, to string) (string, error) {
 	case last < 0:
 		return "", fmt.Errorf("%s isn't set in the file", name)
 	case parts[3] != from:
-		return "", fmt.Errorf("%s is %s in the file, but the image uses %s; restart dcum to scan it again", name, parts[3], from)
+		return "", fmt.Errorf("%s is %s in the file, but the image uses %s; refresh to scan it again", name, parts[3], from)
 	}
 	lines[last] = parts[1] + parts[2] + to + parts[4] + parts[5]
 	return strings.Join(lines, "\n"), nil

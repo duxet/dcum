@@ -170,7 +170,7 @@ func TestUpdateImagesDigestPinnedRefusals(t *testing.T) {
 					t.Fatal(err)
 				}
 			},
-			wantErr: "the file now sets its image to redis:7.2.4@" + newDigest + "; restart dcum",
+			wantErr: "the file now sets its image to redis:7.2.4@" + newDigest + "; refresh to scan it again",
 		},
 		{
 			name: "digest from a variable",
