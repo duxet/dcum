@@ -192,6 +192,57 @@ func TestSameVariant(t *testing.T) {
 	}
 }
 
+func TestPrecision(t *testing.T) {
+	for tag, want := range map[string]int{
+		"16":           1,
+		"16.4":         2,
+		"v2.10.4":      3,
+		"7.0-alpine":   2,
+		"4.0.0-ls123":  3,
+		"v3.0.0-rc1":   3,
+		"7.2.4-alpine": 3,
+	} {
+		if got := precision(tag); got != want {
+			t.Errorf("precision(%q) = %d, want %d", tag, got, want)
+		}
+	}
+}
+
+func TestGetUpdateCandidatesKeepsPrecision(t *testing.T) {
+	postgres := []string{"16", "16.4", "16.5", "16.5.1", "17", "17.2", "18-alpine"}
+	nginx := []string{"1.21", "1.21.0", "1.21.6", "1.27", "1.27.3"}
+	for _, tc := range []struct {
+		current, include string
+		tags             []string
+		want             UpdateCandidates
+	}{
+		{"16", "", postgres, UpdateCandidates{Major: "17"}},
+		{"16.4", "", postgres, UpdateCandidates{Minor: "16.5", Major: "17.2"}},
+		{"1.21", "", nginx, UpdateCandidates{Minor: "1.27"}},
+		{"1.21.0", "", nginx, UpdateCandidates{Patch: "1.21.6", Minor: "1.27.3"}},
+		// Without a tag as precise as the current one for a newer release,
+		// the more precise tag is suggested, so the update isn't missed.
+		{"1.2", "", []string{"1.2", "1.2.5", "1.3.0", "1.4.2", "2.0.0"}, UpdateCandidates{Minor: "1.4.2", Major: "2.0.0"}},
+		{"16", "", []string{"16", "16.1", "16.2", "17.0", "17.1"}, UpdateCandidates{Major: "17.1"}},
+		{"16", "", []string{"16", "17", "17.2", "18.0", "18.1"}, UpdateCandidates{Major: "18.1"}},
+		{"v2.10", "", []string{"v2.10", "v2.10.7", "v2.11.0", "v2.12", "v3.1.2"}, UpdateCandidates{Minor: "v2.12", Major: "v3.1.2"}},
+		// A less precise tag would follow releases the current one doesn't.
+		{"16.4", "", []string{"16.4", "17"}, UpdateCandidates{}},
+		// An include regex decides which tags count.
+		{"16", `^\d+\.\d+$`, postgres, UpdateCandidates{Minor: "16.5", Major: "17.2"}},
+	} {
+		c := newChecker("", time.Hour)
+		fakeTags(c, tc.tags...)
+		got, err := c.GetUpdateCandidates("library/image", tc.current, tc.include, "", "", false)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.current, err)
+		}
+		if got != tc.want {
+			t.Errorf("%s (include %q): got %+v, want %+v", tc.current, tc.include, got, tc.want)
+		}
+	}
+}
+
 func TestGetUpdateCandidatesKeepsVariant(t *testing.T) {
 	tags := []string{"7.0.0-alpine", "7.0.15-alpine", "7.0.15", "7.4.1-alpine", "7.4.1", "7.4.1-alpine3.20", "8.0.0-alpine", "8.0.0", "8.2.0-rc1-alpine"}
 	for _, tc := range []struct {
