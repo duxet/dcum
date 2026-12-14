@@ -89,7 +89,7 @@ GRAYLOG_PASSWORD_SECRET=xyz # secret
 
 	// Update image version
 	targetImg.NewVersion = "7.2.0"
-	if err := s.UpdateImages([]ContainerImage{*targetImg}); err != nil {
+	if err := s.UpdateImages([]ContainerImage{*targetImg}, nil); err != nil {
 		t.Fatalf("UpdateImages failed: %v", err)
 	}
 
@@ -186,7 +186,7 @@ func TestScanner_ScanAndUpdateEnvNested(t *testing.T) {
 	imgA.NewVersion = "1.2.0"
 	imgB.NewVersion = "2.3.0"
 
-	if err := s.UpdateImages([]ContainerImage{*imgA, *imgB}); err != nil {
+	if err := s.UpdateImages([]ContainerImage{*imgA, *imgB}, nil); err != nil {
 		t.Fatalf("UpdateImages failed: %v", err)
 	}
 
@@ -311,7 +311,7 @@ IMMICH_VERSION=v3.2.4
 		}
 	}
 
-	if err := s.UpdateImages(images); err != nil {
+	if err := s.UpdateImages(images, nil); err != nil {
 		t.Fatalf("UpdateImages failed: %v", err)
 	}
 
@@ -387,7 +387,7 @@ IMMICH_VERSION=v3.2.4
 		}
 	}
 
-	if err := s.UpdateImages(images); err != nil {
+	if err := s.UpdateImages(images, nil); err != nil {
 		t.Fatalf("UpdateImages failed: %v", err)
 	}
 

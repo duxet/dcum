@@ -18,6 +18,8 @@ Run dcum to start the UI. App will automatically find all docker-compose files i
 
 Saving changes only the services you selected: their `image:` in the compose file, or the variable in the `.env` file that their version comes from. If dcum can't change one of them, for example because its version comes from a variable that isn't set in a `.env` file, it saves nothing and tells you why.
 
+Images pinned to a digest, like `redis:7.2.4@sha256:…`, stay pinned: dcum checks the tag for updates, and saving looks up the digest of the new version in the registry and writes both.
+
 To check private images, dcum uses the credentials you saved with `docker login`, like `docker pull` does.
 
 ## Web UI

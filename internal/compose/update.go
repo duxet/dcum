@@ -8,22 +8,138 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
+	"github.com/duxet/dcum/internal/registry"
 	"gopkg.in/yaml.v3"
 )
 
+// lookupDigest returns the digest that a tag of an image points to. Tests
+// replace it.
+var lookupDigest = registry.Digest
+
+// maxDigestLookups limits how many digests LookupDigests looks up at once.
+const maxDigestLookups = 5
+
+// placeholderDigest stands in for digests that haven't been looked up yet,
+// to check whether images can be saved.
+const placeholderDigest = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+
 // UpdateImages writes the selected version (NewVersion) of each image to its
-// compose file, or to the .env file its version comes from. It changes only
-// the selected services. If any of them can't be updated, it writes nothing
-// and returns an error that says why.
-func (s *Scanner) UpdateImages(images []ContainerImage) error {
+// compose file, or to the .env file its version comes from. Images pinned to
+// a digest get the digest of their new version from digests, as
+// LookupDigests returns them; once saved, their Digest is that digest. It
+// changes only the selected services. If any of them can't be updated, it
+// writes nothing and returns an error that says why.
+func (s *Scanner) UpdateImages(images []ContainerImage, digests map[string]string) error {
+	paths, updated, err := newContents(images, digests)
+	if err != nil {
+		return err
+	}
+	for _, path := range paths {
+		if err := os.WriteFile(path, []byte(updated[path]), 0644); err != nil {
+			return fmt.Errorf("writing file %s: %w", path, err)
+		}
+	}
+	// Keep the images in step with their files, so that they can be saved
+	// again.
+	for i, img := range images {
+		if ref, ok := digestRef(img); ok {
+			images[i].Digest = digests[ref]
+		}
+	}
+	return nil
+}
+
+// LookupDigests looks up the digests that saving images needs, in their
+// registries: those of the new versions of the selected images that are
+// pinned to a digest, keyed by image:version. It first checks that the
+// images can be saved, so that a save that would be refused doesn't wait on
+// registries, then looks up a few digests at a time. Lookups can take as
+// long as their timeout, so a UI shouldn't wait for them.
+func LookupDigests(images []ContainerImage) (map[string]string, error) {
+	var refs []string
+	byRef := make(map[string]ContainerImage) // an image that needs each digest
+	placeholders := make(map[string]string)
+	for _, img := range images {
+		ref, ok := digestRef(img)
+		if !ok {
+			continue
+		}
+		if _, ok := byRef[ref]; !ok {
+			refs = append(refs, ref)
+			byRef[ref] = img
+			placeholders[ref] = placeholderDigest
+		}
+	}
+	if len(refs) == 0 {
+		return nil, nil
+	}
+	if _, _, err := newContents(images, placeholders); err != nil {
+		return nil, err
+	}
+
+	digests := make([]string, len(refs))
+	errs := make([]error, len(refs))
+	sem := make(chan struct{}, maxDigestLookups)
+	var wg sync.WaitGroup
+	for i, ref := range refs {
+		wg.Go(func() {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			img := byRef[ref]
+			digest, err := lookupDigest(img.ImageName, img.NewVersion)
+			if err != nil {
+				errs[i] = fmt.Errorf("can't update %s: looking up the digest of %s: %w", img.ServiceName, ref, err)
+				return
+			}
+			digests[i] = digest
+		})
+	}
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	found := make(map[string]string, len(refs))
+	for i, ref := range refs {
+		found[ref] = digests[i]
+	}
+	return found, nil
+}
+
+// HasDigests reports whether digests has every digest that saving images
+// needs, so that saving them doesn't need LookupDigests first.
+func HasDigests(images []ContainerImage, digests map[string]string) bool {
+	for _, img := range images {
+		if ref, ok := digestRef(img); ok {
+			if _, found := digests[ref]; !found {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// digestRef returns the image:version whose digest saving img needs, if
+// it's selected and pinned to a digest.
+func digestRef(img ContainerImage) (string, bool) {
+	if img.NewVersion == "" || img.Digest == "" {
+		return "", false
+	}
+	return img.ImageName + ":" + img.NewVersion, true
+}
+
+// newContents works out what each file that images are saved to will
+// contain, without writing them. paths lists the files in the order to write
+// them.
+func newContents(images []ContainerImage, digests map[string]string) (paths []string, updated map[string]string, err error) {
 	type file struct {
 		env    bool
 		images []ContainerImage
 	}
 	files := make(map[string]*file)
-	var paths []string
+	var errs []error
 	for _, img := range images {
 		if img.NewVersion == "" {
 			continue
@@ -31,6 +147,10 @@ func (s *Scanner) UpdateImages(images []ContainerImage) error {
 		path, env := img.FilePath, false
 		if img.EnvVarName != "" && img.EnvFilePath != "" {
 			path, env = img.EnvFilePath, true
+		}
+		if env && img.Digest != "" {
+			errs = append(errs, fmt.Errorf("can't update %s: its image is pinned to a digest, but its version comes from %s, and dcum can't change both", img.ServiceName, img.EnvVarName))
+			continue
 		}
 		f, ok := files[path]
 		if !ok {
@@ -41,38 +161,32 @@ func (s *Scanner) UpdateImages(images []ContainerImage) error {
 		f.images = append(f.images, img)
 	}
 
-	// Work out every change before writing any file.
-	updated := make(map[string]string, len(paths))
-	var errs []error
+	updated = make(map[string]string, len(paths))
 	for _, path := range paths {
 		content, err := os.ReadFile(path)
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		update := updateComposeFile
 		if files[path].env {
-			update = updateEnvFile
+			updated[path], err = updateEnvFile(path, string(content), files[path].images)
+		} else {
+			updated[path], err = updateComposeFile(path, string(content), files[path].images, digests)
 		}
-		if updated[path], err = update(path, string(content), files[path].images); err != nil {
+		if err != nil {
 			errs = append(errs, err)
 		}
 	}
 	if len(errs) > 0 {
-		return errors.Join(errs...)
+		return nil, nil, errors.Join(errs...)
 	}
-
-	for _, path := range paths {
-		if err := os.WriteFile(path, []byte(updated[path]), 0644); err != nil {
-			return fmt.Errorf("writing file %s: %w", path, err)
-		}
-	}
-	return nil
+	return paths, updated, nil
 }
 
 // updateComposeFile changes the image version of the selected services in a
-// compose file and leaves the rest of it as it is.
-func updateComposeFile(path, content string, images []ContainerImage) (string, error) {
+// compose file and leaves the rest of it as it is. digests has the new digest
+// of the images that are pinned to one, keyed by image:version.
+func updateComposeFile(path, content string, images []ContainerImage, digests map[string]string) (string, error) {
 	var doc yaml.Node
 	if err := yaml.Unmarshal([]byte(content), &doc); err != nil {
 		return "", fmt.Errorf("parsing %s: %w", path, err)
@@ -85,7 +199,7 @@ func updateComposeFile(path, content string, images []ContainerImage) (string, e
 	edits := make(map[int]imageEdit) // by offset
 	var errs []error
 	for _, img := range images {
-		edit, err := imageEditFor(content, services, img)
+		edit, err := imageEditFor(content, services, img, digests[img.ImageName+":"+img.NewVersion])
 		if err != nil {
 			errs = append(errs, fmt.Errorf("can't update %s in %s: %w", img.ServiceName, path, err))
 			continue
@@ -117,13 +231,13 @@ type imageEdit struct {
 }
 
 // imageEditFor returns the edit that changes the image of img's service to
-// img.NewVersion.
-func imageEditFor(content string, services *yaml.Node, img ContainerImage) (imageEdit, error) {
+// img.NewVersion and, if it's pinned to a digest, to newDigest.
+func imageEditFor(content string, services *yaml.Node, img ContainerImage, newDigest string) (imageEdit, error) {
 	node := mappingValue(mappingValue(services, img.ServiceName), "image")
 	if node == nil || node.Kind != yaml.ScalarNode {
 		return imageEdit{}, errors.New("its image isn't set in this file")
 	}
-	name, tag := splitImageAndTag(node.Value)
+	name, tag, digest := splitImage(node.Value)
 	if tag != img.CurrentVersion {
 		if variable, ok := tagVariable(tag); ok {
 			return imageEdit{}, fmt.Errorf("its version comes from %s; set %s in the .env file next to it so that dcum can change it", tag, variable)
@@ -133,8 +247,20 @@ func imageEditFor(content string, services *yaml.Node, img ContainerImage) (imag
 		}
 		return imageEdit{}, fmt.Errorf("the file now sets its image to %s, not version %s; restart dcum to scan it again", node.Value, img.CurrentVersion)
 	}
+	if digest != img.Digest {
+		if strings.Contains(digest, "$") {
+			return imageEdit{}, fmt.Errorf("its digest comes from %s, which dcum can't change", digest)
+		}
+		return imageEdit{}, fmt.Errorf("the file now sets its image to %s; restart dcum to scan it again", node.Value)
+	}
 	// Keep the name as written and the separator, ':' or '@'.
 	value := node.Value[:len(name)+1] + img.NewVersion
+	if digest != "" {
+		if newDigest == "" {
+			return imageEdit{}, errors.New("dcum didn't look up the digest of its new version")
+		}
+		value += "@" + newDigest
+	}
 
 	before, ok := rawScalar(node.Style, node.Value)
 	after, _ := rawScalar(node.Style, value)
