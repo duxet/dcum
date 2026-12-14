@@ -25,7 +25,7 @@ const lookupTimeout = 30 * time.Second
 
 // cacheVersion is part of every cache key. Change it when the way candidates
 // are chosen changes, so that results cached by older versions aren't used.
-const cacheVersion = "2"
+const cacheVersion = "3"
 
 // Checker checks for updates in container registries.
 type Checker struct {
@@ -179,6 +179,49 @@ func variant(tag string) (prefix, suffix string) {
 	return m[1], digitRun.ReplaceAllString(m[3], "#")
 }
 
+// precision returns how many numbers the version in a tag has: 1 for "16",
+// 2 for "1.21-alpine" and 3 for "v2.10.4".
+func precision(tag string) int {
+	m := versionTag.FindStringSubmatch(tag)
+	if m == nil {
+		return 0
+	}
+	return strings.Count(m[2], ".") + 1
+}
+
+// versionMapping is a tag and the version it stands for.
+type versionMapping struct {
+	Original  string
+	Parsed    *semver.Version
+	Precision int // how many version numbers the tag has
+}
+
+// sameNumbers reports whether a and b have the same first n version numbers.
+func sameNumbers(a, b *semver.Version, n int) bool {
+	return (n < 1 || a.Major() == b.Major()) &&
+		(n < 2 || a.Minor() == b.Minor()) &&
+		(n < 3 || a.Patch() == b.Patch())
+}
+
+// keepPrecision returns the tag to suggest for best, the newest version at
+// one update level, so that an update doesn't change how precise a tag is:
+// when the current tag has precision numbers, like 16, it's the tag with as
+// many numbers that follows best, like 17 for 17.2. If the registry has no
+// such tag, it's best itself, so that the update isn't missed. versions are
+// sorted from oldest to newest.
+func keepPrecision(versions []versionMapping, best versionMapping, precision int) versionMapping {
+	if best.Precision <= precision {
+		return best
+	}
+	for i := len(versions) - 1; i >= 0; i-- {
+		v := versions[i]
+		if v.Precision == precision && sameNumbers(v.Parsed, best.Parsed, precision) {
+			return v
+		}
+	}
+	return best
+}
+
 // sameVariant reports whether candidate is the same kind of tag as current,
 // so that an update doesn't switch the image variant: 7.0.0-alpine only
 // updates to other -alpine tags. A pre-release such as -rc1 may also update to
@@ -255,10 +298,12 @@ func (c *Checker) GetUpdateCandidates(imageName, currentVersion string, includeR
 			excludeFilter = r
 		}
 
-		type versionMapping struct {
-			Original string
-			Parsed   *semver.Version
-		}
+		// Without an include regex, updates keep how many version numbers
+		// the current tag has. A tag like 16 already follows every 16.x
+		// release, so it only gets major updates, and 16.4 gets 16.5 or
+		// 17.2, not 16.4.3.
+		samePrecision := includeFilter == nil
+		currentPrecision := precision(transformedCurrent)
 
 		var parsedVersions []versionMapping
 		for _, tag := range tags {
@@ -276,13 +321,17 @@ func (c *Checker) GetUpdateCandidates(imageName, currentVersion string, includeR
 			}
 
 			// Without an include regex, only consider tags like the current
-			// one, so that an update keeps the image variant, such as -alpine.
-			if includeFilter == nil && !sameVariant(transformedCurrent, transformedTag) {
+			// one, so that an update keeps the image variant, such as -alpine,
+			// and doesn't turn a tag like 16.4 into one like 17 that follows
+			// more releases.
+			tagPrecision := precision(transformedTag)
+			if includeFilter == nil && (!sameVariant(transformedCurrent, transformedTag) || tagPrecision < currentPrecision) {
 				continue
 			}
 			parsedVersions = append(parsedVersions, versionMapping{
-				Original: tag,
-				Parsed:   v,
+				Original:  tag,
+				Parsed:    v,
+				Precision: tagPrecision,
 			})
 		}
 
@@ -299,9 +348,15 @@ func (c *Checker) GetUpdateCandidates(imageName, currentVersion string, includeR
 			}
 
 			if v.Parsed.Major() == currentV.Major() && v.Parsed.Minor() == currentV.Minor() {
+				if samePrecision && currentPrecision < 3 {
+					continue
+				}
 				bestPatch = v
 				hasPatch = true
 			} else if v.Parsed.Major() == currentV.Major() && v.Parsed.Minor() > currentV.Minor() {
+				if samePrecision && currentPrecision < 2 {
+					continue
+				}
 				bestMinor = v
 				hasMinor = true
 			} else if v.Parsed.Major() > currentV.Major() {
@@ -310,6 +365,10 @@ func (c *Checker) GetUpdateCandidates(imageName, currentVersion string, includeR
 			}
 		}
 
+		if samePrecision {
+			bestMinor = keepPrecision(parsedVersions, bestMinor, currentPrecision)
+			bestMajor = keepPrecision(parsedVersions, bestMajor, currentPrecision)
+		}
 		if hasPatch {
 			candidates.Patch = bestPatch.Original
 		}

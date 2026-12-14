@@ -126,6 +126,9 @@ function currentCell(img) {
   if (img.envVar) {
     td.append(el('span', { className: 'tag', textContent: 'env', title: `Set by ${img.envVar} in ${img.envFile}` }));
   }
+  if (img.digest) {
+    td.append(el('span', { className: 'tag', textContent: 'digest', title: `Pinned to ${img.digest}. Saving pins the new version to its digest.` }));
+  }
   return td;
 }
 

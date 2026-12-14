@@ -62,6 +62,7 @@ type Server struct {
 	skipped   []string     // compose files that couldn't be read, and why
 	checks    []imageCheck // indexed like images
 	checking  bool
+	saving    bool      // whether a save is looking up digests
 	checkedAt time.Time // when the last check of all images started
 	done      int       // images checked in the current or last check
 	total     int       // images in the current or last check
@@ -300,6 +301,7 @@ type imageState struct {
 	Error     string       `json:"error,omitempty"`
 	EnvVar    string       `json:"envVar,omitempty"`
 	EnvFile   string       `json:"envFile,omitempty"`
+	Digest    string       `json:"digest,omitempty"`
 }
 
 type updatesState struct {
@@ -338,6 +340,7 @@ func (s *Server) snapshot() state {
 			Status:    s.checks[i].status,
 			Error:     s.checks[i].err,
 			EnvVar:    img.EnvVarName,
+			Digest:    img.Digest,
 		}
 		if img.EnvFilePath != "" {
 			st.Images[i].EnvFile = s.relPath(img.EnvFilePath)
@@ -406,6 +409,11 @@ func (s *Server) handleCheck(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "already checking for updates")
 		return
 	}
+	if s.saving {
+		s.mu.Unlock()
+		writeError(w, http.StatusConflict, "wait for the save to finish")
+		return
+	}
 	// Hold off other refreshes and saves while scanning, without the lock.
 	s.checking = true
 	s.done, s.total = 0, len(s.images)
@@ -459,6 +467,10 @@ func (s *Server) handleSelect(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "no such image")
 		return
 	}
+	if s.saving {
+		writeError(w, http.StatusConflict, "wait for the save to finish")
+		return
+	}
 	if s.checks[id].status != statusDone {
 		writeError(w, http.StatusConflict, "updates of this image aren't known yet")
 		return
@@ -475,36 +487,65 @@ func (s *Server) handleSelect(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// lookupDigests looks up the digests that saving images needs. Tests
+// replace it.
+var lookupDigests = compose.LookupDigests
+
 // handleSave writes the selected versions to the compose and .env files.
 func (s *Server) handleSave(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.checking {
-		writeError(w, http.StatusConflict, "wait for the update check to finish")
+	images, code, msg := s.startSave()
+	s.mu.Unlock()
+	if code != 0 {
+		writeError(w, code, msg)
 		return
 	}
+	// Images pinned to a digest are saved with the digests of their new
+	// versions, which come from their registries. Look them up without the
+	// lock, so that the UI keeps working meanwhile.
+	digests, err := lookupDigests(images)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.saving = false
+	if err == nil {
+		err = compose.NewScanner(nil).UpdateImages(s.images, digests)
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, s.relativePaths(err.Error()))
+		return
+	}
+	// Look up the updates that are left, but don't select them: saving again
+	// must not apply another round of upgrades.
 	var saved []int
 	for i, img := range s.images {
 		if img.NewVersion != "" {
 			saved = append(saved, i)
 		}
 	}
-	if len(saved) == 0 {
-		writeError(w, http.StatusBadRequest, "no updates selected")
-		return
-	}
-	if err := compose.NewScanner(nil).UpdateImages(s.images); err != nil {
-		writeError(w, http.StatusInternalServerError, s.relativePaths(err.Error()))
-		return
-	}
-	// Look up the updates that are left, but don't select them: saving again
-	// must not apply another round of upgrades.
 	for _, i := range saved {
 		s.images[i].CurrentVersion = s.images[i].NewVersion
 		s.resetCheck(i)
 	}
 	s.startCheck(false, false)
 	writeJSON(w, http.StatusOK, map[string]int{"saved": len(saved)})
+}
+
+// startSave marks the server as saving and returns a copy of the images to
+// save, or the status code and message that say why it can't save. Until
+// the save ends, selecting, refreshing and saving wait, so the images don't
+// change. The caller must hold s.mu.
+func (s *Server) startSave() (images []compose.ContainerImage, code int, msg string) {
+	switch {
+	case s.checking:
+		return nil, http.StatusConflict, "wait for the update check to finish"
+	case s.saving:
+		return nil, http.StatusConflict, "wait for the save to finish"
+	case !slices.ContainsFunc(s.images, func(img compose.ContainerImage) bool { return img.NewVersion != "" }):
+		return nil, http.StatusBadRequest, "no updates selected"
+	}
+	s.saving = true
+	return slices.Clone(s.images), 0, ""
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {
