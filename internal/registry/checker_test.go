@@ -192,24 +192,18 @@ func TestSameVariant(t *testing.T) {
 	}
 }
 
-func TestSamePrecision(t *testing.T) {
-	for _, tc := range []struct {
-		current, candidate string
-		want               bool
-	}{
-		{"16", "17", true},
-		{"16", "17.2", false},
-		{"16.4", "17", false},
-		{"16.4", "16.5", true},
-		{"1.21", "1.21.6", false},
-		{"v2.10.4", "v2.10.7", true},
-		{"7.0-alpine", "7.2-alpine", true},
-		{"7.0-alpine", "7.2.4-alpine", false},
-		{"4.0.0-ls123", "4.0.1-ls124", true},
-		{"v3.0.0-rc1", "v3.0.0", true},
+func TestPrecision(t *testing.T) {
+	for tag, want := range map[string]int{
+		"16":           1,
+		"16.4":         2,
+		"v2.10.4":      3,
+		"7.0-alpine":   2,
+		"4.0.0-ls123":  3,
+		"v3.0.0-rc1":   3,
+		"7.2.4-alpine": 3,
 	} {
-		if got := samePrecision(tc.current, tc.candidate); got != tc.want {
-			t.Errorf("samePrecision(%q, %q) = %v, want %v", tc.current, tc.candidate, got, tc.want)
+		if got := precision(tag); got != want {
+			t.Errorf("precision(%q) = %d, want %d", tag, got, want)
 		}
 	}
 }
@@ -226,6 +220,14 @@ func TestGetUpdateCandidatesKeepsPrecision(t *testing.T) {
 		{"16.4", "", postgres, UpdateCandidates{Minor: "16.5", Major: "17.2"}},
 		{"1.21", "", nginx, UpdateCandidates{Minor: "1.27"}},
 		{"1.21.0", "", nginx, UpdateCandidates{Patch: "1.21.6", Minor: "1.27.3"}},
+		// Without a tag as precise as the current one for a newer release,
+		// the more precise tag is suggested, so the update isn't missed.
+		{"1.2", "", []string{"1.2", "1.2.5", "1.3.0", "1.4.2", "2.0.0"}, UpdateCandidates{Minor: "1.4.2", Major: "2.0.0"}},
+		{"16", "", []string{"16", "16.1", "16.2", "17.0", "17.1"}, UpdateCandidates{Major: "17.1"}},
+		{"16", "", []string{"16", "17", "17.2", "18.0", "18.1"}, UpdateCandidates{Major: "18.1"}},
+		{"v2.10", "", []string{"v2.10", "v2.10.7", "v2.11.0", "v2.12", "v3.1.2"}, UpdateCandidates{Minor: "v2.12", Major: "v3.1.2"}},
+		// A less precise tag would follow releases the current one doesn't.
+		{"16.4", "", []string{"16.4", "17"}, UpdateCandidates{}},
 		// An include regex decides which tags count.
 		{"16", `^\d+\.\d+$`, postgres, UpdateCandidates{Minor: "16.5", Major: "17.2"}},
 	} {
