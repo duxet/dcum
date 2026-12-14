@@ -85,7 +85,7 @@ func TestUpdateImagesChangesOnlySelectedServices(t *testing.T) {
 	dir, images := scan(t, map[string]string{"docker-compose.yml": content})
 	selectVersions(t, images, map[string]string{"redis": "7.0.15", "web": "1.25.5", "single": "2.8.4", "double": "16.6", "flow": "3.20.3"})
 
-	if err := NewScanner(nil).UpdateImages(images); err != nil {
+	if err := NewScanner(nil).UpdateImages(images, nil); err != nil {
 		t.Fatalf("UpdateImages failed: %v", err)
 	}
 	assertFile(t, filepath.Join(dir, "docker-compose.yml"), want)
@@ -108,7 +108,7 @@ services:
 `
 	dir, images := scan(t, map[string]string{"docker-compose.yml": content})
 	selectVersions(t, images, map[string]string{"api": "1.3.0", "worker": "1.3.0", "db": "16.6"})
-	if err := NewScanner(nil).UpdateImages(images); err != nil {
+	if err := NewScanner(nil).UpdateImages(images, nil); err != nil {
 		t.Fatalf("UpdateImages failed: %v", err)
 	}
 	want := strings.NewReplacer("app:1.2.0", "app:1.3.0", "postgres:16.4", "postgres:16.6").Replace(content)
@@ -117,7 +117,7 @@ services:
 	// Services that share an image can't get different versions.
 	dir, images = scan(t, map[string]string{"docker-compose.yml": content})
 	selectVersions(t, images, map[string]string{"api": "1.3.0", "worker": "2.0.0"})
-	err := NewScanner(nil).UpdateImages(images)
+	err := NewScanner(nil).UpdateImages(images, nil)
 	if err == nil || !strings.Contains(err.Error(), "they share one image") {
 		t.Errorf("got error %v, want one about the shared image", err)
 	}
@@ -194,7 +194,7 @@ func TestUpdateImagesRefusesWhatItCantChange(t *testing.T) {
 				before[name] = string(data)
 			}
 
-			err := NewScanner(nil).UpdateImages(images)
+			err := NewScanner(nil).UpdateImages(images, nil)
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("got error %v, want one containing %q", err, tc.wantErr)
 			}
@@ -211,7 +211,7 @@ func TestUpdateImagesEnvFile(t *testing.T) {
 
 	dir, images := scan(t, map[string]string{"docker-compose.yml": compose, ".env": env})
 	selectVersions(t, images, map[string]string{"app": "1.3.0", "worker": "1.3.0"})
-	if err := NewScanner(nil).UpdateImages(images); err != nil {
+	if err := NewScanner(nil).UpdateImages(images, nil); err != nil {
 		t.Fatalf("UpdateImages failed: %v", err)
 	}
 	assertFile(t, filepath.Join(dir, ".env"), "# versions\nexport APP_VERSION=\"1.3.0\" # pinned\nOTHER_VERSION=1.2.0\n")
@@ -232,7 +232,7 @@ func TestUpdateImagesEnvFile(t *testing.T) {
 			if tc.current != "" {
 				images[slices.IndexFunc(images, func(img ContainerImage) bool { return img.ServiceName == "app" })].CurrentVersion = tc.current
 			}
-			err := NewScanner(nil).UpdateImages(images)
+			err := NewScanner(nil).UpdateImages(images, nil)
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("got error %v, want one containing %q", err, tc.wantErr)
 			}

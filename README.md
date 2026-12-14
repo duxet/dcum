@@ -18,6 +18,8 @@ Run dcum to start the UI. App will automatically find all docker-compose files i
 
 Saving changes only the services you selected: their `image:` in the compose file, or the variable in the `.env` file that their version comes from. If dcum can't change one of them, for example because its version comes from a variable that isn't set in a `.env` file, it saves nothing and tells you why.
 
+Images pinned to a digest, like `redis:7.2.4@sha256:…`, stay pinned: dcum checks the tag for updates, and saving looks up the digest of the new version in the registry and writes both.
+
 To check private images, dcum uses the credentials you saved with `docker login`, like `docker pull` does.
 
 Images whose tag isn't a version number, like `latest` or `edge`, show as "not a version": dcum can't tell which of their tags are newer. Use a version tag, or turn the tag into a version with the `wud.tag.transform` label (see [Labels](#labels)).
@@ -118,7 +120,7 @@ Update checks can be tuned per service with labels in your compose files:
 
 The `wud.*` labels follow the [What's Up Docker](https://getwud.github.io/wud/) format.
 
-Without `wud.tag.include`, dcum only suggests tags like the current one, so an update keeps the image variant: `redis:7.0.0-alpine` only gets other `-alpine` tags, and `traefik:v2.10.4` only `v` tags. A pre-release such as `-rc1` can also update to the release. Use `wud.tag.include` to choose tags yourself.
+Without `wud.tag.include`, dcum only suggests tags like the current one, so an update keeps the image variant: `redis:7.0.0-alpine` only gets other `-alpine` tags, and `traefik:v2.10.4` only `v` tags. A pre-release such as `-rc1` can also update to the release. An update also keeps how many version numbers the tag has: `postgres:16` gets `17`, not `17.2`, and `nginx:1.21` gets `1.27`, not `1.21.6`. If the registry has no such tag for the newest release, dcum suggests the more precise one, so that the update isn't missed. Use `wud.tag.include` to choose tags yourself.
 
 ### Limiting automatic selection
 

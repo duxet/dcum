@@ -89,7 +89,7 @@ GRAYLOG_PASSWORD_SECRET=xyz # secret
 
 	// Update image version
 	targetImg.NewVersion = "7.2.0"
-	if err := s.UpdateImages([]ContainerImage{*targetImg}); err != nil {
+	if err := s.UpdateImages([]ContainerImage{*targetImg}, nil); err != nil {
 		t.Fatalf("UpdateImages failed: %v", err)
 	}
 
@@ -186,7 +186,7 @@ func TestScanner_ScanAndUpdateEnvNested(t *testing.T) {
 	imgA.NewVersion = "1.2.0"
 	imgB.NewVersion = "2.3.0"
 
-	if err := s.UpdateImages([]ContainerImage{*imgA, *imgB}); err != nil {
+	if err := s.UpdateImages([]ContainerImage{*imgA, *imgB}, nil); err != nil {
 		t.Fatalf("UpdateImages failed: %v", err)
 	}
 
@@ -311,7 +311,7 @@ IMMICH_VERSION=v3.2.4
 		}
 	}
 
-	if err := s.UpdateImages(images); err != nil {
+	if err := s.UpdateImages(images, nil); err != nil {
 		t.Fatalf("UpdateImages failed: %v", err)
 	}
 
@@ -387,7 +387,7 @@ IMMICH_VERSION=v3.2.4
 		}
 	}
 
-	if err := s.UpdateImages(images); err != nil {
+	if err := s.UpdateImages(images, nil); err != nil {
 		t.Fatalf("UpdateImages failed: %v", err)
 	}
 
@@ -426,6 +426,41 @@ func TestScanner_SortsServices(t *testing.T) {
 		if want := slices.Sorted(slices.Values(services)); !slices.Equal(got, want) {
 			t.Fatalf("Expected services in order %v, got %v", want, got)
 		}
+	}
+}
+
+func TestScanner_ListsServicesInProfiles(t *testing.T) {
+	// Whatever profiles are active, every service is listed.
+	t.Setenv("COMPOSE_PROFILES", "other")
+	dir := t.TempDir()
+	content := `services:
+  web:
+    image: nginx:1.25.0
+  debug:
+    image: busybox:1.36.0
+    profiles: [debug]
+  tools:
+    image: alpine:${ALPINE_VERSION}
+    profiles: [tools, debug]
+`
+	if err := os.WriteFile(filepath.Join(dir, "compose.yaml"), []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("ALPINE_VERSION=3.19.0\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	images, err := NewScanner([]string{}).Scan(dir)
+	if err != nil {
+		t.Fatalf("Scan failed: %v", err)
+	}
+	var got []string
+	for _, img := range images {
+		got = append(got, img.ServiceName+"="+img.ImageName+":"+img.CurrentVersion+" "+img.EnvVarName)
+	}
+	want := []string{"debug=busybox:1.36.0 ", "tools=alpine:3.19.0 ALPINE_VERSION", "web=nginx:1.25.0 "}
+	if !slices.Equal(got, want) {
+		t.Fatalf("Expected %q, got %q", want, got)
 	}
 }
 
