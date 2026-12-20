@@ -156,7 +156,7 @@ func (r *Root) Render(images []compose.ContainerImage, skipped []error, checker 
 	r.app.SetRoot(r.pages, true).EnableMouse(true)
 	r.showSkipped(skipped)
 
-	// Add 'q' to quit, 's' to save, 'r' to refresh
+	// Add 'q' to quit, 's' to save, 'r' to refresh, 'c' to open the changelog
 	r.app.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
 		if r.dialogOpen() {
 			return event // the dialog handles its keys
@@ -177,6 +177,10 @@ func (r *Root) Render(images []compose.ContainerImage, skipped []error, checker 
 			r.filterUpdates = !r.filterUpdates
 			r.refreshTable()
 			r.updateStatusBar()
+			return nil
+		}
+		if event.Rune() == 'c' {
+			r.openChangelog()
 			return nil
 		}
 		return event
@@ -399,7 +403,7 @@ func (r *Root) scanned(checker *registry.Checker, images []compose.ContainerImag
 }
 
 func (r *Root) updateStatusBar() {
-	r.statusBar.SetText(" [bold]q[::-] Quit | [bold]s[::-] Save Changes | [bold]r[::-] Refresh | [bold]u[::-] Toggle Updates Only | [bold]Enter[::-] Cycle Version | [bold]Up/Down[::-] Navigate")
+	r.statusBar.SetText(" [bold]q[::-] Quit | [bold]s[::-] Save Changes | [bold]r[::-] Refresh | [bold]u[::-] Toggle Updates Only | [bold]c[::-] Changelog | [bold]Enter[::-] Cycle Version | [bold]Up/Down[::-] Navigate")
 }
 
 // lookupDigests looks up the digests that saving images needs. Tests

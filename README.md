@@ -18,6 +18,8 @@ Run dcum to start the UI. App will automatically find all docker-compose files i
 
 Saving changes only the services you selected: their `image:` in the compose file, or the variable in the `.env` file that their version comes from. If dcum can't change one of them, for example because its version comes from a variable that isn't set in a `.env` file, it saves nothing and tells you why.
 
+Press `c` to open the changelog of the selected service in your browser, for the version you selected, or its current version if you selected none. dcum gets its address from the service's `wud.link.changelog` label; see [Changelog links](#changelog-links). Without a display to open a browser on, for example over SSH, dcum shows the address instead.
+
 Images pinned to a digest, like `redis:7.2.4@sha256:…`, stay pinned: dcum checks the tag for updates, and saving looks up the digest of the new version in the registry and writes both.
 
 To check private images, dcum uses the credentials you saved with `docker login`, like `docker pull` does.
@@ -117,6 +119,8 @@ Update checks can be tuned per service with labels in your compose files:
 | `wud.tag.exclude` | Tags matching this regex are ignored. |
 | `wud.tag.transform` | `pattern => replacement` applied to tags before comparing versions. |
 | `dcum.autoselect.max` | Highest update level selected automatically: `patch`, `minor` or `major`. Overrides `autoselect_max` from the configuration file. |
+| `wud.link.changelog` | Address of the changelog that `c` opens in the terminal UI. See [Changelog links](#changelog-links). |
+| `wud.link.template` | Used like `wud.link.changelog` by services without that label. |
 
 The `wud.*` labels follow the [What's Up Docker](https://getwud.github.io/wud/) format.
 
@@ -135,6 +139,29 @@ services:
 ```
 
 Higher updates are still listed: when none is selected, the New v column shows `- ↑`, and you can press Enter to cycle to the major version yourself. A value other than `patch`, `minor` or `major` turns off automatic selection for that service.
+
+### Changelog links
+
+`c` in the terminal UI opens the address in the service's `wud.link.changelog` label, or else its `wud.link.template` label. dcum fills in these variables from the version selected for the service, or its current version if none is:
+
+| Variable | Value for `v1.2.3-rc1` |
+|---|---|
+| `${major}`, `${minor}`, `${patch}` | `1`, `2` and `3` |
+| `${prerelease}` | `rc1` |
+| `${original}` | `v1.2.3-rc1` |
+| `${transformed}` | The tag after `wud.tag.transform` |
+
+In compose files, `${…}` is the value of an environment variable, so write `$${…}` instead:
+
+```yaml
+services:
+  server:
+    image: ghcr.io/immich-app/immich-server:v1.120.0
+    labels:
+      - 'wud.link.changelog=https://github.com/immich-app/immich/releases/tag/v$${major}.$${minor}.$${patch}'
+```
+
+dcum only opens `http` and `https` addresses.
 
 ## Building
 
