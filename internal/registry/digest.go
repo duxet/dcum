@@ -32,3 +32,28 @@ func Digest(imageName, tag string) (string, error) {
 	}
 	return desc.Digest.String(), nil
 }
+
+// SourceLabel is the image label that names the repository an image is
+// built from, such as https://github.com/traefik/traefik.
+const SourceLabel = "org.opencontainers.image.source"
+
+// Labels returns the labels in the configuration of a tag of an image, such
+// as SourceLabel. For an image with several platforms, they're those of the
+// linux/amd64 image.
+func Labels(imageName, tag string) (map[string]string, error) {
+	ref, err := name.NewTag(imageName + ":" + tag)
+	if err != nil {
+		return nil, fmt.Errorf("parsing image name: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), lookupTimeout)
+	defer cancel()
+	img, err := remote.Image(ref, remote.WithContext(ctx), remote.WithAuthFromKeychain(dockerKeychain{}))
+	if err != nil {
+		return nil, err
+	}
+	config, err := img.ConfigFile()
+	if err != nil {
+		return nil, err
+	}
+	return config.Config.Labels, nil
+}

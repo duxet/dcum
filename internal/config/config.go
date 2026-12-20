@@ -34,7 +34,28 @@ type Config struct {
 		// Password, if set, is required to use the web UI.
 		Password string `mapstructure:"password"`
 	} `mapstructure:"web"`
+
+	// BreakingChanges configures asking Claude whether updates break the
+	// services they're for.
+	BreakingChanges struct {
+		// Mode is disabled, manual (checked when asked) or auto (each
+		// selected update is checked).
+		Mode string `mapstructure:"mode"`
+		// Model is the Claude model that reads the release notes.
+		Model string `mapstructure:"model"`
+	} `mapstructure:"breaking_changes"`
 }
+
+// Breaking-change check modes.
+const (
+	BreakingChangesDisabled = "disabled"
+	BreakingChangesManual   = "manual"
+	BreakingChangesAuto     = "auto"
+)
+
+// DefaultBreakingChangesModel is the Claude model used unless
+// breaking_changes.model names another.
+const DefaultBreakingChangesModel = "claude-opus-5-5"
 
 // Load loads the configuration from file and environment variables.
 func Load() (*Config, error) {
@@ -50,6 +71,8 @@ func Load() (*Config, error) {
 	viper.SetDefault("cache_ttl", "1h")
 	viper.SetDefault("ui.show_container", false)
 	viper.SetDefault("web.password", "")
+	viper.SetDefault("breaking_changes.mode", BreakingChangesDisabled)
+	viper.SetDefault("breaking_changes.model", DefaultBreakingChangesModel)
 
 	// Allow environment variables with DCUM_ prefix
 	// Nested keys use underscores: ui.show_container is DCUM_UI_SHOW_CONTAINER.
@@ -75,6 +98,17 @@ func Load() (*Config, error) {
 	case "patch", "minor", "major":
 	default:
 		return nil, fmt.Errorf("invalid autoselect_max %q: must be patch, minor or major", cfg.AutoSelectMax)
+	}
+
+	cfg.BreakingChanges.Mode = strings.ToLower(strings.TrimSpace(cfg.BreakingChanges.Mode))
+	switch cfg.BreakingChanges.Mode {
+	case BreakingChangesDisabled, BreakingChangesManual, BreakingChangesAuto:
+	default:
+		return nil, fmt.Errorf("invalid breaking_changes.mode %q: must be disabled, manual or auto", cfg.BreakingChanges.Mode)
+	}
+	cfg.BreakingChanges.Model = strings.TrimSpace(cfg.BreakingChanges.Model)
+	if cfg.BreakingChanges.Model == "" {
+		cfg.BreakingChanges.Model = DefaultBreakingChangesModel
 	}
 
 	// Parsed here rather than by Unmarshal, which would read a bare number

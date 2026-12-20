@@ -35,3 +35,11 @@ ui:
 # it out of this file.
 # web:
 #   password: choose a password
+
+# Ask Claude whether an update breaks a service, from the release notes and
+# the service's definition. mode: disabled (default), manual (press b, or
+# click the button in the web UI) or auto (check every selected update).
+# Needs Claude API credentials: ant auth login, or ANTHROPIC_API_KEY.
+# breaking_changes:
+#   mode: manual
+#   model: claude-opus-5-5

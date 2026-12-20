@@ -160,3 +160,42 @@ func TestLoadWebPasswordFromEnv(t *testing.T) {
 		t.Errorf("expected the password from DCUM_WEB_PASSWORD, got %q", cfg.Web.Password)
 	}
 }
+
+func TestLoadBreakingChanges(t *testing.T) {
+	isolate(t)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.BreakingChanges.Mode != BreakingChangesDisabled || cfg.BreakingChanges.Model != DefaultBreakingChangesModel {
+		t.Errorf("expected checks disabled with %s by default, got mode %q and model %q", DefaultBreakingChangesModel, cfg.BreakingChanges.Mode, cfg.BreakingChanges.Model)
+	}
+
+	isolate(t)
+	dir := t.TempDir()
+	t.Chdir(dir)
+	writeFile(t, filepath.Join(dir, "dcum.yaml"), "breaking_changes:\n  mode: Auto\n  model: claude-sonnet-5-5\n")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.BreakingChanges.Mode != BreakingChangesAuto || cfg.BreakingChanges.Model != "claude-sonnet-5-5" {
+		t.Errorf("expected auto with claude-sonnet-5-5, got mode %q and model %q", cfg.BreakingChanges.Mode, cfg.BreakingChanges.Model)
+	}
+
+	isolate(t)
+	t.Setenv("DCUM_BREAKING_CHANGES_MODE", "manual")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.BreakingChanges.Mode != BreakingChangesManual {
+		t.Errorf("expected manual from DCUM_BREAKING_CHANGES_MODE, got %q", cfg.BreakingChanges.Mode)
+	}
+
+	isolate(t)
+	t.Setenv("DCUM_BREAKING_CHANGES_MODE", "always")
+	if _, err := Load(); err == nil {
+		t.Error("expected an error for an invalid breaking_changes.mode")
+	}
+}

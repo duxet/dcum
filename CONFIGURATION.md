@@ -33,6 +33,21 @@ Updates above this level are still listed and can be selected manually with Ente
 
 `cache_ttl` sets how long dcum reuses the updates it found in the registries before looking them up again. Use a duration like `30m`, `12h` or `1h30m` (default `1h`), or `0` to check the registries on every start. Refreshing always checks them, whatever `cache_ttl` is. A value without a unit, like `3600`, stops dcum at startup with an error.
 
+## Breaking-Change Checks
+
+`breaking_changes` turns on asking Claude whether an update breaks a service (see [Breaking Changes](README.md#breaking-changes)):
+
+```yaml
+breaking_changes:
+  mode: manual
+  model: claude-opus-5-5
+```
+
+- `mode`: `disabled` (default) never checks; `manual` checks the selected update when you press `b` in the terminal UI or click **Check for breaking changes** in the web UI; `auto` checks every update that is selected, automatically or by you.
+- `model`: the Claude model that reads the release notes (default `claude-opus-5-5`).
+
+Checks need Claude API credentials: sign in with `ant auth login`, or set `ANTHROPIC_API_KEY`. Set `GITHUB_TOKEN` too if you check many updates, so GitHub allows more requests for release notes. A `mode` other than `disabled`, `manual` or `auto` stops dcum at startup with an error.
+
 ## Using Environment Variables
 
 You can also configure dcum using environment variables with the `DCUM_` prefix. Nested settings use underscores: `ui.show_container` is `DCUM_UI_SHOW_CONTAINER`.
@@ -49,6 +64,9 @@ export DCUM_CACHE_TTL=0
 
 # Show container names
 export DCUM_UI_SHOW_CONTAINER=true
+
+# Check each selected update for breaking changes with Claude
+export DCUM_BREAKING_CHANGES_MODE=auto
 
 # Require a password for the web UI
 export DCUM_WEB_PASSWORD='choose a password'
