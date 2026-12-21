@@ -33,6 +33,26 @@ Updates above this level are still listed and can be selected manually with Ente
 
 `cache_ttl` sets how long dcum reuses the updates it found in the registries before looking them up again. Use a duration like `30m`, `12h` or `1h30m` (default `1h`), or `0` to check the registries on every start. Refreshing always checks them, whatever `cache_ttl` is. A value without a unit, like `3600`, stops dcum at startup with an error.
 
+## Breaking-Change Checks
+
+`breaking_changes` turns on asking a language model whether an update breaks a service (see [Breaking Changes](README.md#breaking-changes)):
+
+```yaml
+breaking_changes:
+  mode: manual
+  provider: openai
+  model: qwen3
+  base_url: http://localhost:11434/v1
+```
+
+- `mode`: `disabled` (default) never checks; `manual` checks the selected update when you press `b` in the terminal UI or click **Check for breaking changes** in the web UI; `auto` checks every update that is selected, automatically or by you.
+- `provider`: `anthropic` (default) for the Claude API, or `openai` for any API compatible with OpenAI's Chat Completions, like OpenAI's, Ollama, LM Studio or OpenRouter.
+- `model`: the model that reads the release notes. With `anthropic` it defaults to `claude-opus-5-5`; with `openai` you have to set it.
+- `base_url`: where the API is, if not at the provider's usual address, like `http://localhost:11434/v1` for Ollama.
+- `api_key`: the API key, if it isn't in `ANTHROPIC_API_KEY` (or saved by `ant auth login`) for Claude, or in `OPENAI_API_KEY` for OpenAI. Prefer setting `DCUM_BREAKING_CHANGES_API_KEY` to keeping it in this file. `OPENAI_API_KEY` is only sent to OpenAI's own API.
+
+Set `GITHUB_TOKEN` too if you check many updates, so GitHub allows more requests for release notes. A `mode` or `provider` dcum doesn't know, `provider: openai` without a `model`, or a `base_url` that isn't an http or https URL stops dcum at startup with an error.
+
 ## Using Environment Variables
 
 You can also configure dcum using environment variables with the `DCUM_` prefix. Nested settings use underscores: `ui.show_container` is `DCUM_UI_SHOW_CONTAINER`.
@@ -49,6 +69,12 @@ export DCUM_CACHE_TTL=0
 
 # Show container names
 export DCUM_UI_SHOW_CONTAINER=true
+
+# Check each selected update for breaking changes with a local model
+export DCUM_BREAKING_CHANGES_MODE=auto
+export DCUM_BREAKING_CHANGES_PROVIDER=openai
+export DCUM_BREAKING_CHANGES_MODEL=qwen3
+export DCUM_BREAKING_CHANGES_BASE_URL=http://localhost:11434/v1
 
 # Require a password for the web UI
 export DCUM_WEB_PASSWORD='choose a password'

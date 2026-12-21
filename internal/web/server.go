@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/duxet/dcum/internal/breaking"
 	"github.com/duxet/dcum/internal/compose"
 	"github.com/duxet/dcum/internal/config"
 	"github.com/duxet/dcum/internal/registry"
@@ -59,6 +60,8 @@ type Server struct {
 	cacheTTL      time.Duration
 	password      string
 	rescan        func() ([]compose.ContainerImage, []error, error)
+	breakingMode  string            // breaking_changes.mode, if checks are enabled
+	breaking      *breaking.Tracker // nil if checks are disabled
 
 	mu        sync.Mutex
 	images    []compose.ContainerImage
@@ -90,7 +93,14 @@ type Options struct {
 	Rescan func() ([]compose.ContainerImage, []error, error)
 	// Checker looks up updates.
 	Checker UpdateChecker
+	// Breaking, if set, checks the selected updates for breaking changes,
+	// when breaking_changes.mode isn't disabled.
+	Breaking breaking.Checker
 }
+
+// breakingDelay is how long a changed selection waits before it's checked
+// automatically, so that clicking through versions checks only the last one.
+const breakingDelay = 1500 * time.Millisecond
 
 // NewServer returns a server for the images in opts.
 func NewServer(cfg *config.Config, opts Options) *Server {
@@ -107,6 +117,14 @@ func NewServer(cfg *config.Config, opts Options) *Server {
 		password:      cfg.Web.Password,
 		rescan:        opts.Rescan,
 		watchers:      make(map[chan struct{}]struct{}),
+	}
+	if mode := cfg.BreakingChanges.Mode; opts.Breaking != nil && mode != "" && mode != config.BreakingChangesDisabled {
+		s.breakingMode = mode
+		s.breaking = breaking.NewTracker(opts.Breaking, func() {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			s.notify()
+		})
 	}
 	s.setImages(opts.Images, opts.Skipped)
 	return s
@@ -182,6 +200,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/events", s.handleEvents)
 	mux.HandleFunc("POST /api/check", s.handleCheck)
 	mux.HandleFunc("PUT /api/images/{id}", s.handleSelect)
+	mux.HandleFunc("POST /api/images/{id}/breaking", s.handleBreaking)
 	mux.HandleFunc("POST /api/save", s.handleSave)
 	handler := http.NewCrossOriginProtection().Handler(mux)
 	if s.password != "" {
@@ -265,6 +284,9 @@ func (s *Server) checkGroup(g ui.ImageGroup, force, autoSelect bool) {
 		img.UpdatePatch, img.UpdateMinor, img.UpdateMajor = candidates.Patch, candidates.Minor, candidates.Major
 		if autoSelect {
 			img.NewVersion = ui.DefaultVersion(candidates, ui.AutoSelectMax(img.Labels, s.autoSelectMax))
+			if s.breakingMode == config.BreakingChangesAuto {
+				s.breaking.Start(*img)
+			}
 		}
 		s.checks[i] = imageCheck{status: statusDone}
 	}
@@ -284,15 +306,17 @@ func (s *Server) notify() {
 
 // state is what the browser renders.
 type state struct {
-	Root          string       `json:"root"`
-	ShowContainer bool         `json:"showContainer"`
-	Skipped       []string     `json:"skipped"`
-	Checking      bool         `json:"checking"`
-	CheckedAgo    int          `json:"checkedAgo"` // seconds since the last check of all images started
-	Stale         bool         `json:"stale"`      // whether that's longer than results are cached
-	Done          int          `json:"done"`
-	Total         int          `json:"total"`
-	Images        []imageState `json:"images"`
+	Root          string   `json:"root"`
+	ShowContainer bool     `json:"showContainer"`
+	Skipped       []string `json:"skipped"`
+	Checking      bool     `json:"checking"`
+	CheckedAgo    int      `json:"checkedAgo"` // seconds since the last check of all images started
+	Stale         bool     `json:"stale"`      // whether that's longer than results are cached
+	Done          int      `json:"done"`
+	Total         int      `json:"total"`
+	// BreakingMode is breaking_changes.mode, or empty if checks are disabled.
+	BreakingMode string       `json:"breakingMode,omitempty"`
+	Images       []imageState `json:"images"`
 }
 
 type imageState struct {
@@ -309,6 +333,23 @@ type imageState struct {
 	EnvVar    string       `json:"envVar,omitempty"`
 	EnvFile   string       `json:"envFile,omitempty"`
 	Digest    string       `json:"digest,omitempty"`
+	// Breaking is the breaking-change check of the selected update, if checks
+	// are enabled and an update is selected.
+	Breaking *breakingState `json:"breaking,omitempty"`
+}
+
+// Status of a breaking-change check, as reported to the browser.
+var breakingStatuses = map[breaking.Status]string{
+	breaking.StatusNotChecked: "not-checked",
+	breaking.StatusChecking:   "checking",
+	breaking.StatusDone:       "done",
+	breaking.StatusFailed:     "failed",
+}
+
+type breakingState struct {
+	Status string `json:"status"`
+	Error  string `json:"error,omitempty"`
+	*breaking.Report
 }
 
 type updatesState struct {
@@ -352,7 +393,16 @@ func (s *Server) snapshot() state {
 		if img.EnvFilePath != "" {
 			st.Images[i].EnvFile = s.relPath(img.EnvFilePath)
 		}
+		if s.breaking != nil && img.NewVersion != "" {
+			result := s.breaking.Result(img)
+			b := &breakingState{Status: breakingStatuses[result.Status], Error: s.relativePaths(result.Err)}
+			if result.Status == breaking.StatusDone {
+				b.Report = &result.Report
+			}
+			st.Images[i].Breaking = b
+		}
 	}
+	st.BreakingMode = s.breakingMode
 	return st
 }
 
@@ -444,6 +494,9 @@ func (s *Server) handleCheck(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.rescan != nil {
 		s.setImages(images, skipped)
+		if s.breaking != nil {
+			s.breaking.Reset()
+		}
 	}
 	for i := range s.images {
 		s.resetCheck(i)
@@ -490,8 +543,39 @@ func (s *Server) handleSelect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	img.NewVersion = req.Selected
+	if s.breakingMode == config.BreakingChangesAuto {
+		s.breaking.Schedule(*img, breakingDelay)
+	}
 	s.notify()
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleBreaking checks the selected update of an image for breaking
+// changes, again if the last check failed.
+func (s *Server) handleBreaking(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.Atoi(r.PathValue("id"))
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.breaking == nil {
+		writeError(w, http.StatusNotFound, "checking for breaking changes is off; set breaking_changes.mode in dcum.yaml to turn it on")
+		return
+	}
+	if err != nil || id < 0 || id >= len(s.images) {
+		writeError(w, http.StatusNotFound, "no such image")
+		return
+	}
+	img := s.images[id]
+	if img.NewVersion == "" {
+		writeError(w, http.StatusConflict, "select an update first")
+		return
+	}
+	if s.breaking.Result(img).Status == breaking.StatusFailed {
+		s.breaking.Forget(img)
+	}
+	s.breaking.Start(img)
+	s.notify()
+	w.WriteHeader(http.StatusAccepted)
 }
 
 // lookupDigests looks up the digests that saving images needs. Tests

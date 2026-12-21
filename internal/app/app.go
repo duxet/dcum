@@ -7,6 +7,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/duxet/dcum/internal/breaking"
 	"github.com/duxet/dcum/internal/compose"
 	"github.com/duxet/dcum/internal/config"
 	"github.com/duxet/dcum/internal/registry"
@@ -31,6 +32,14 @@ func Run(opts Options) error {
 
 	scanner := compose.NewScanner(cfg.ExcludePatterns)
 	checker := registry.NewChecker(cfg.CacheTTL)
+	var analyzer breaking.Checker
+	if bc := cfg.BreakingChanges; bc.Mode != config.BreakingChangesDisabled {
+		a, err := breaking.NewAnalyzer(breaking.Options{Provider: bc.Provider, Model: bc.Model, BaseURL: bc.BaseURL, APIKey: bc.APIKey})
+		if err != nil {
+			return fmt.Errorf("checking for breaking changes: %w", err)
+		}
+		analyzer = a
+	}
 
 	// Start scanning from current directory
 	wd, err := os.Getwd()
@@ -61,11 +70,12 @@ func Run(opts Options) error {
 	if opts.Web {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		server := web.NewServer(cfg, web.Options{Root: wd, Images: images, Skipped: skipped, Rescan: rescan, Checker: checker})
+		server := web.NewServer(cfg, web.Options{Root: wd, Images: images, Skipped: skipped, Rescan: rescan, Checker: checker, Breaking: analyzer})
 		return server.ListenAndServe(ctx, opts.Listen)
 	}
 
 	appUI := ui.NewRoot(cfg)
+	appUI.EnableBreakingChecks(analyzer)
 
 	// Start UI rendering immediately with found images
 	// We pass the checker to UI so it can run checks asynchronously

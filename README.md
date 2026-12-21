@@ -51,6 +51,85 @@ dcum --web --listen 0.0.0.0:9000
 
 Over plain HTTP the password isn't encrypted, so outside a network you trust, put dcum behind a reverse proxy with HTTPS.
 
+## Breaking Changes
+
+dcum can ask a language model whether an update breaks your setup: Claude by default, or a model of any OpenAI-compatible API, including local ones like Ollama. The model reads the release notes between your version and the one you selected, together with the service's definition in your compose file, and reports only the changes that affect that service: a removed option you set, a renamed environment variable you use, a data migration for the volume you mount. It's off by default. Turn it on in `dcum.yaml`:
+
+```yaml
+breaking_changes:
+  mode: manual # or auto
+```
+
+- `manual`: select an update, then press `b` in the terminal UI, or click **Check for breaking changes** under it in the web UI.
+- `auto`: dcum checks each update it selects, and each one you select, as soon as you stop on it for a moment.
+
+The result shows next to the update: ✓ no impact, ⚠ review, or ✗ breaking. Press `b` again, or open it in the web UI, to read what changes, how it affects the service, what to do about it, and the sources the model used. Language models make mistakes, so read the sources before a risky update.
+
+### Claude
+
+Without a `provider`, dcum uses the Claude API, with `claude-opus-5-5` unless `model` names another. Claude searches the web for release notes that dcum didn't find. It needs a Claude Console account (separate from a claude.ai subscription). The simplest way is to sign in once with the [`ant` CLI](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart), which dcum then uses automatically:
+
+```bash
+ant auth login
+```
+
+Or create an [API key](https://platform.claude.com/keys/api-keys) and set it before you start dcum:
+
+```bash
+export ANTHROPIC_API_KEY='your key'
+```
+
+### OpenAI and compatible APIs
+
+Set `provider: openai` to use any API compatible with OpenAI's Chat Completions, and `model` to the model to use:
+
+```yaml
+breaking_changes:
+  mode: manual
+  provider: openai
+  model: gpt-5
+```
+
+That calls OpenAI with the key in `OPENAI_API_KEY`. For another provider, or a model server on your machine, set `base_url` too:
+
+| Provider | `base_url` |
+|---|---|
+| OpenAI | `https://api.openai.com/v1` (the default) |
+| Ollama | `http://localhost:11434/v1` |
+| LM Studio | `http://localhost:1234/v1` |
+| OpenRouter | `https://openrouter.ai/api/v1` |
+| Google Gemini | `https://generativelanguage.googleapis.com/v1beta/openai` |
+| Mistral | `https://api.mistral.ai/v1` |
+
+```yaml
+breaking_changes:
+  mode: manual
+  provider: openai
+  model: qwen3
+  base_url: http://localhost:11434/v1
+```
+
+Give the key of a provider other than OpenAI in `DCUM_BREAKING_CHANGES_API_KEY` (or `api_key` in the configuration file); `OPENAI_API_KEY` is only sent to OpenAI. Local servers need no key.
+
+The model has to support tool calling. These models can't search the web, so dcum reads pages for them: the service's [changelog link](#changelog-links), the links in the release notes, and the links on pages they read, but no other URL, and nothing on a private network. For an image whose release notes aren't on GitHub, set `wud.link.changelog` to the page that has them. Small local models miss more than large ones.
+
+### Where the release notes come from
+
+dcum looks for the image's GitHub repository, in this order:
+
+1. The service's `wud.link.changelog` label, or else its `wud.link.template` label, if it links to GitHub. It's the same link that `c` opens in the terminal UI; see [Changelog links](#changelog-links).
+2. The `org.opencontainers.image.source` label of the image, which many images have.
+
+From a GitHub repository, dcum reads the releases between the two versions and sends them to the model. Otherwise, or when the repository has none, the model looks for the release notes itself. It also gets the changelog link, filled in for the new version, so a link to a page elsewhere, like the project's website, adds to the GitHub releases. GitHub allows 60 requests an hour without signing in: set `GITHUB_TOKEN` to a [token](https://github.com/settings/tokens) (with no scopes, for public repositories) to allow more.
+
+### What is sent to the model
+
+The image name, both versions, the release notes, and the service's definition from your compose file. Values that look like secrets are replaced with `<redacted>` first: environment variables and labels whose names contain words like `password`, `secret`, `token` or `key`, command-line flags like `--api-key=…`, and passwords in URLs. Variable references like `${DB_PASSWORD}` are sent as they are, and dcum never reads your `.env` files for a check. With a model on your own machine, none of this leaves it, apart from fetching release notes and pages.
+
+### Cost and cache
+
+A hosted model bills the checks to your account. Each report says how many tokens it used, and a check uses more when an update spans many releases or the model has to look for the release notes. Reports are saved in `~/.cache/dcum/breaking_cache.json` for 30 days, so checking the same update again is free. A change to the service's definition, its labels, the provider or the model checks it again. Delete the file to check everything again.
+
 ## Configuration
 
 dcum can be configured using a YAML configuration file. The configuration file can be placed in one of the following locations (in order of precedence):
@@ -107,6 +186,18 @@ ui:
   show_container: true
 ```
 
+### Breaking-Change Checks
+
+`breaking_changes.mode` turns on checking updates with a language model: `disabled` (default), `manual` or `auto`. `provider` is `anthropic` (default) or `openai`, for any OpenAI-compatible API, with `model`, `base_url` and `api_key` to choose the model and where it is. See [Breaking Changes](#breaking-changes).
+
+```yaml
+breaking_changes:
+  mode: manual
+  provider: openai
+  model: qwen3
+  base_url: http://localhost:11434/v1
+```
+
 See `dcum.yaml.example` for a complete configuration example.
 
 ## Labels
@@ -119,7 +210,7 @@ Update checks can be tuned per service with labels in your compose files:
 | `wud.tag.exclude` | Tags matching this regex are ignored. |
 | `wud.tag.transform` | `pattern => replacement` applied to tags before comparing versions. |
 | `dcum.autoselect.max` | Highest update level selected automatically: `patch`, `minor` or `major`. Overrides `autoselect_max` from the configuration file. |
-| `wud.link.changelog` | Address of the changelog that `c` opens in the terminal UI. See [Changelog links](#changelog-links). |
+| `wud.link.changelog` | Address of the changelog that `c` opens in the terminal UI, and that [breaking-change checks](#breaking-changes) read. See [Changelog links](#changelog-links). |
 | `wud.link.template` | Used like `wud.link.changelog` by services without that label. |
 
 The `wud.*` labels follow the [What's Up Docker](https://getwud.github.io/wud/) format.
@@ -142,7 +233,7 @@ Higher updates are still listed: when none is selected, the New v column shows `
 
 ### Changelog links
 
-`c` in the terminal UI opens the address in the service's `wud.link.changelog` label, or else its `wud.link.template` label. dcum fills in these variables from the version selected for the service, or its current version if none is:
+`c` in the terminal UI opens the address in the service's `wud.link.changelog` label, or else its `wud.link.template` label. [Breaking-change checks](#breaking-changes) read it too. dcum fills in these variables from the version selected for the service, or its current version if none is:
 
 | Variable | Value for `v1.2.3-rc1` |
 |---|---|
@@ -161,7 +252,7 @@ services:
       - 'wud.link.changelog=https://github.com/immich-app/immich/releases/tag/v$${major}.$${minor}.$${patch}'
 ```
 
-dcum only opens `http` and `https` addresses.
+dcum only uses `http` and `https` addresses.
 
 ## Building
 

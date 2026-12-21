@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/duxet/dcum/internal/breaking"
 	"github.com/duxet/dcum/internal/compose"
 	"github.com/duxet/dcum/internal/config"
 	"github.com/duxet/dcum/internal/registry"
@@ -49,6 +50,10 @@ type Root struct {
 	isChecking       bool
 	checkingMu       sync.Mutex
 	statusMessages   int // counts status bar messages, so an old one doesn't clear a newer one
+
+	// breaking checks the selected updates for breaking changes, if enabled.
+	breaking     *breaking.Tracker
+	breakingAuto bool // whether selected updates are checked without asking
 
 	// rescan, if set, scans the compose files again on refresh.
 	rescan func() ([]compose.ContainerImage, []error, error)
@@ -95,6 +100,24 @@ func NewRoot(cfg *config.Config) *Root {
 	}
 	r.setLayout(false)
 	return r
+}
+
+// breakingDelay is how long a changed selection waits before it's checked
+// automatically, so that cycling through versions checks only the last one.
+const breakingDelay = 1500 * time.Millisecond
+
+// EnableBreakingChecks lets the b key check the selected updates for
+// breaking changes with checker, or with breaking_changes.mode set to auto,
+// checks them without asking. It does nothing if the mode is disabled.
+func (r *Root) EnableBreakingChecks(checker breaking.Checker) {
+	mode := r.config.BreakingChanges.Mode
+	if checker == nil || mode == "" || mode == config.BreakingChangesDisabled {
+		return
+	}
+	r.breakingAuto = mode == config.BreakingChangesAuto
+	r.breaking = breaking.NewTracker(checker, func() {
+		r.app.QueueUpdateDraw(r.refreshTable)
+	})
 }
 
 func (r *Root) setLayout(showProgress bool) {
@@ -156,40 +179,41 @@ func (r *Root) Render(images []compose.ContainerImage, skipped []error, checker 
 	r.app.SetRoot(r.pages, true).EnableMouse(true)
 	r.showSkipped(skipped)
 
-	// Add 'q' to quit, 's' to save, 'r' to refresh, 'c' to open the changelog
-	r.app.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
-		if r.dialogOpen() {
-			return event // the dialog handles its keys
-		}
-		if event.Rune() == 'q' {
-			r.app.Stop()
-			return nil
-		}
-		if event.Rune() == 's' {
-			r.saveChanges()
-			return nil
-		}
-		if event.Rune() == 'r' {
-			r.refresh(checker)
-			return nil
-		}
-		if event.Rune() == 'u' {
-			r.filterUpdates = !r.filterUpdates
-			r.refreshTable()
-			r.updateStatusBar()
-			return nil
-		}
-		if event.Rune() == 'c' {
-			r.openChangelog()
-			return nil
-		}
-		return event
-	})
+	r.app.SetInputCapture(r.handleKey)
 
 	// Start async check
 	r.startCheck(checker, false)
 
 	return r.app.Run()
+}
+
+// handleKey handles the keys that work everywhere but in dialogs: q to quit,
+// s to save, r to refresh, b to check for breaking changes, c to open the
+// changelog, and u to show only services with updates.
+func (r *Root) handleKey(event *tcell.EventKey) *tcell.EventKey {
+	if r.dialogOpen() {
+		return event // the dialog handles its keys
+	}
+	switch event.Rune() {
+	case 'q':
+		r.app.Stop()
+	case 's':
+		r.saveChanges()
+	case 'r':
+		r.refresh(r.checker)
+	case 'b':
+		row, _ := r.table.GetSelection()
+		r.breakingChanges(row)
+	case 'c':
+		r.openChangelog()
+	case 'u':
+		r.filterUpdates = !r.filterUpdates
+		r.refreshTable()
+		r.updateStatusBar()
+	default:
+		return event
+	}
+	return nil
 }
 
 // ImageCheckKey uniquely identifies an image version check configuration.
@@ -337,6 +361,9 @@ func (r *Root) checkUpdates(checker *registry.Checker, groups []ImageGroup, tota
 					maxLevel := AutoSelectMax(r.images[idx].Labels, r.autoSelectMax)
 					if v := DefaultVersion(candidates, maxLevel); v != "" {
 						r.images[idx].NewVersion = v
+						if r.breakingAuto {
+							r.breaking.Start(r.images[idx])
+						}
 					}
 				}
 				r.updateProgressBar(int(completed), totalImages)
@@ -386,6 +413,9 @@ func (r *Root) scanned(checker *registry.Checker, images []compose.ContainerImag
 		r.images = images
 		r.checkStatus = make(map[int]CheckState)
 		r.checkErrors = make(map[int]string)
+		if r.breaking != nil {
+			r.breaking.Reset()
+		}
 		r.refreshTable()
 		r.showSkipped(skipped)
 	}
@@ -403,7 +433,11 @@ func (r *Root) scanned(checker *registry.Checker, images []compose.ContainerImag
 }
 
 func (r *Root) updateStatusBar() {
-	r.statusBar.SetText(" [bold]q[::-] Quit | [bold]s[::-] Save Changes | [bold]r[::-] Refresh | [bold]u[::-] Toggle Updates Only | [bold]c[::-] Changelog | [bold]Enter[::-] Cycle Version | [bold]Up/Down[::-] Navigate")
+	breakingKey := ""
+	if r.breaking != nil {
+		breakingKey = " | [bold]b[::-] Breaking Changes"
+	}
+	r.statusBar.SetText(" [bold]q[::-] Quit | [bold]s[::-] Save Changes | [bold]r[::-] Refresh | [bold]u[::-] Toggle Updates Only | [bold]c[::-] Changelog" + breakingKey + " | [bold]Enter[::-] Cycle Version | [bold]Up/Down[::-] Navigate")
 }
 
 // lookupDigests looks up the digests that saving images needs. Tests
@@ -532,7 +566,99 @@ func (r *Root) selectRow(row int) {
 		return
 	}
 	r.cycleVersion(idx)
+	if r.breakingAuto {
+		r.breaking.Schedule(r.images[idx], breakingDelay)
+	}
 	r.refreshTable()
+}
+
+// breakingChanges checks the selected update of a table row for breaking
+// changes, or shows what the check found. It runs on the UI goroutine.
+func (r *Root) breakingChanges(row int) {
+	if r.breaking == nil {
+		r.showStatus("[yellow]Checking for breaking changes is off. Set breaking_changes.mode in dcum.yaml to turn it on.[-]")
+		return
+	}
+	if row <= 0 || row > len(r.displayedIndices) {
+		return
+	}
+	img := r.images[r.displayedIndices[row-1]]
+	if img.NewVersion == "" {
+		r.showStatus("[yellow]Select an update with Enter first.[-]")
+		return
+	}
+	title := fmt.Sprintf("%s %s → %s", img.ServiceName, img.CurrentVersion, img.NewVersion)
+	result := r.breaking.Result(img)
+	switch result.Status {
+	case breaking.StatusNotChecked:
+		r.breaking.Start(img)
+		r.showStatus("[yellow]Reading the release notes of " + tview.Escape(title) + "…[-]")
+		r.refreshTable()
+	case breaking.StatusChecking:
+		r.showStatus("[yellow]Still reading the release notes of " + tview.Escape(title) + "…[-]")
+	case breaking.StatusFailed:
+		// The next b checks again.
+		r.breaking.Forget(img)
+		r.refreshTable()
+		r.showError("Couldn't check "+title, relativePaths(result.Err)+"\n\nPress b to try again.")
+	case breaking.StatusDone:
+		r.showError(title, FormatReport(result.Report))
+	}
+}
+
+// FormatReport describes a breaking-change report as text.
+func FormatReport(report breaking.Report) string {
+	var b strings.Builder
+	switch report.Risk {
+	case breaking.RiskNone:
+		b.WriteString("✓ No impact on this setup. ")
+	case breaking.RiskReview:
+		b.WriteString("⚠ Review before updating. ")
+	case breaking.RiskBreaking:
+		b.WriteString("✗ Breaking. ")
+	}
+	b.WriteString(report.Summary)
+	for i, f := range report.Findings {
+		fmt.Fprintf(&b, "\n\n%d. %s\n   Affects: %s\n   To do: %s", i+1, f.Change, f.Impact, f.Action)
+		if f.Source != "" {
+			fmt.Fprintf(&b, "\n   Source: %s", f.Source)
+		}
+	}
+	if len(report.Sources) > 0 {
+		b.WriteString("\n\nRead: " + strings.Join(report.Sources, ", "))
+	}
+	if report.Model != "" {
+		fmt.Fprintf(&b, "\n\nChecked by %s, using %d input and %d output tokens. Language models make mistakes: check the sources before a risky update.", report.Model, report.InputTokens, report.OutputTokens)
+	}
+	return b.String()
+}
+
+// breakingCell returns the text and color of the Changes column for img.
+func (r *Root) breakingCell(img compose.ContainerImage) (string, tcell.Color) {
+	if img.NewVersion == "" {
+		return "", tcell.ColorGray
+	}
+	result := r.breaking.Result(img)
+	switch result.Status {
+	case breaking.StatusChecking:
+		return "checking...", tcell.ColorYellow
+	case breaking.StatusFailed:
+		return "check failed", tcell.ColorRed
+	case breaking.StatusDone:
+		count := ""
+		if n := len(result.Report.Findings); n > 0 {
+			count = fmt.Sprintf(" (%d)", n)
+		}
+		switch result.Report.Risk {
+		case breaking.RiskNone:
+			return "✓ no impact", tcell.ColorGreen
+		case breaking.RiskReview:
+			return "⚠ review" + count, tcell.ColorYellow
+		case breaking.RiskBreaking:
+			return "✗ breaking" + count, tcell.ColorRed
+		}
+	}
+	return "b to check", tcell.ColorGray
 }
 
 // NotVersionMessage explains why an image with a tag like latest isn't
@@ -668,6 +794,9 @@ func (r *Root) refreshTable() {
 
 	// Define columns based on config
 	headers := []string{"File", "Service", "Image", "Current v", "New v"}
+	if r.breaking != nil {
+		headers = append(headers, "Changes")
+	}
 	if r.config.UI.ShowContainer {
 		headers = append(headers, "Container")
 	}
@@ -787,6 +916,13 @@ func (r *Root) refreshTable() {
 		}
 		r.table.SetCell(row, col, tview.NewTableCell(newVerText).SetTextColor(newVerColor).SetAlign(tview.AlignCenter))
 		col++
+
+		// Optional Column: Changes
+		if r.breaking != nil {
+			text, color := r.breakingCell(img)
+			r.table.SetCell(row, col, tview.NewTableCell(text).SetTextColor(color).SetAlign(tview.AlignCenter))
+			col++
+		}
 
 		// Optional Column: Container
 		if r.config.UI.ShowContainer {

@@ -19,6 +19,7 @@ let openedPage = true; // until the first state arrives
 let layout = ''; // the files and services the rows were built for
 const rows = new Map(); // image id -> { tr, sig }; sig is the image the row shows
 const busy = new Map(); // image id -> selection requests not yet answered
+const openReports = new Set(); // "id version" of the breaking-change reports shown in full
 let selections = Promise.resolve(); // sends selection requests one at a time, in order
 let connected = false;
 let saving = false;
@@ -159,8 +160,68 @@ function updateCell(img) {
       if (img.updates[level]) choices.append(choice(img, level, img.updates[level]));
     }
     td.append(choices);
+    if (img.breaking) td.append(breakingReport(img));
   }
   return td;
+}
+
+const RISKS = {
+  none: { label: 'No impact on this setup', icon: '✓' },
+  review: { label: 'Review before updating', icon: '⚠' },
+  breaking: { label: 'Breaking', icon: '✗' },
+};
+
+// breakingReport shows the breaking-change check of the selected update, or
+// a button that starts it.
+function breakingReport(img) {
+  const { breaking } = img;
+  const box = el('div', { className: 'breaking' });
+  if (breaking.status === 'checking') {
+    box.append(el('span', { className: 'status' }, el('span', { className: 'spinner' }), 'Reading the release notes…'));
+  } else if (breaking.status === 'failed') {
+    box.append(
+      el('span', { className: 'status failed', textContent: 'Breaking-change check failed' }),
+      el('button', { type: 'button', className: 'link', textContent: 'Try again', value: 'breaking' }),
+      el('span', { className: 'error-detail', textContent: breaking.error, title: breaking.error }),
+    );
+  } else if (breaking.status === 'done') {
+    const risk = RISKS[breaking.risk] ?? RISKS.review;
+    const findings = breaking.findings ?? [];
+    const key = `${img.id} ${img.selected}`;
+    const details = el('details', { className: `report risk-${breaking.risk}`, open: openReports.has(key) });
+    details.addEventListener('toggle', () => {
+      if (details.open) openReports.add(key);
+      else openReports.delete(key);
+    });
+    const label = findings.length ? `${risk.label}: ${plural(findings.length, 'change')}` : risk.label;
+    details.append(el('summary', {}, el('span', { className: 'risk', textContent: `${risk.icon} ${label}` })));
+    details.append(el('p', { className: 'report-summary', textContent: breaking.summary }));
+    if (findings.length) {
+      details.append(el('ol', {}, ...findings.map((f) => el('li', {},
+        el('p', { className: 'change', textContent: f.change }),
+        el('p', {}, el('strong', { textContent: 'Affects: ' }), f.impact),
+        el('p', {}, el('strong', { textContent: 'To do: ' }), f.action),
+        f.source ? el('p', {}, link(f.source)) : '',
+      ))));
+    }
+    if (breaking.sources?.length) {
+      details.append(el('p', { className: 'sources' }, 'Read: ', ...breaking.sources.flatMap((url, i) => (i ? [', ', link(url)] : [link(url)]))));
+    }
+    details.append(el('p', {
+      className: 'meta',
+      textContent: `Checked by ${breaking.model}, using ${breaking.inputTokens.toLocaleString()} input and ${breaking.outputTokens.toLocaleString()} output tokens. Language models make mistakes: check the sources before a risky update.`,
+    }));
+    box.append(details);
+  } else {
+    box.append(el('button', { type: 'button', className: 'link', textContent: 'Check for breaking changes', value: 'breaking' }));
+  }
+  return box;
+}
+
+// link returns a link to url, if it's a web address, or else the text.
+function link(url) {
+  if (!/^https?:\/\//i.test(url)) return url;
+  return el('a', { href: url, textContent: url, target: '_blank', rel: 'noopener noreferrer' });
 }
 
 function choice(img, level, version) {
@@ -216,7 +277,9 @@ function renderToolbar() {
   } else {
     const withUpdates = images.filter(hasUpdates).length;
     const failed = images.filter((img) => img.status === 'failed').length;
+    const breaking = images.filter((img) => img.breaking?.risk === 'breaking').length;
     parts.push(withUpdates ? `${plural(withUpdates, 'service')} with updates` : 'no updates');
+    if (breaking) parts.push(`${plural(breaking, 'selected update')} breaking`);
     if (failed) parts.push(`${plural(failed, 'check')} failed`);
     parts.push(`checked ${ago(state.checkedAgo + (Date.now() - receivedAt) / 1000)}`);
   }
@@ -251,6 +314,20 @@ async function api(method, path, body) {
   if (!res.ok) throw new Error(data.error || `${res.status} ${res.statusText}`.trim());
   return data;
 }
+
+table.addEventListener('click', async (event) => {
+  const button = event.target.closest('button[value="breaking"]');
+  if (!button) return;
+  const id = Number(button.closest('tr').dataset.id);
+  button.disabled = true;
+  try {
+    await selections; // check the version the server has selected
+    await api('POST', `api/images/${id}/breaking`);
+  } catch (err) {
+    toast(`Couldn't check for breaking changes: ${err.message}`, true);
+    button.disabled = false;
+  }
+});
 
 table.addEventListener('change', (event) => {
   const id = Number(event.target.closest('tr').dataset.id);
