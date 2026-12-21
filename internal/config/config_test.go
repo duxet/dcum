@@ -167,7 +167,7 @@ func TestLoadBreakingChanges(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if cfg.BreakingChanges.Mode != BreakingChangesDisabled || cfg.BreakingChanges.Model != DefaultBreakingChangesModel {
+	if cfg.BreakingChanges.Mode != BreakingChangesDisabled || cfg.BreakingChanges.Provider != ProviderAnthropic || cfg.BreakingChanges.Model != DefaultBreakingChangesModel {
 		t.Errorf("expected checks disabled with %s by default, got mode %q and model %q", DefaultBreakingChangesModel, cfg.BreakingChanges.Mode, cfg.BreakingChanges.Model)
 	}
 
@@ -197,5 +197,46 @@ func TestLoadBreakingChanges(t *testing.T) {
 	t.Setenv("DCUM_BREAKING_CHANGES_MODE", "always")
 	if _, err := Load(); err == nil {
 		t.Error("expected an error for an invalid breaking_changes.mode")
+	}
+}
+
+func TestLoadBreakingChangesProviders(t *testing.T) {
+	isolate(t)
+	dir := t.TempDir()
+	t.Chdir(dir)
+	writeFile(t, filepath.Join(dir, "dcum.yaml"), "breaking_changes:\n  mode: manual\n  provider: OpenAI\n  model: qwen3\n  base_url: http://localhost:11434/v1\n")
+	t.Setenv("DCUM_BREAKING_CHANGES_API_KEY", "sk-test")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	bc := cfg.BreakingChanges
+	if bc.Provider != ProviderOpenAI || bc.Model != "qwen3" || bc.BaseURL != "http://localhost:11434/v1" || bc.APIKey != "sk-test" {
+		t.Errorf("unexpected settings: %+v", bc)
+	}
+
+	for name, file := range map[string]string{
+		"no model":         "breaking_changes:\n  mode: auto\n  provider: openai\n",
+		"unknown provider": "breaking_changes:\n  mode: auto\n  provider: gemini\n  model: x\n",
+		"bad base URL":     "breaking_changes:\n  mode: auto\n  provider: openai\n  model: x\n  base_url: localhost:11434\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			isolate(t)
+			dir := t.TempDir()
+			t.Chdir(dir)
+			writeFile(t, filepath.Join(dir, "dcum.yaml"), file)
+			if _, err := Load(); err == nil {
+				t.Error("expected an error")
+			}
+		})
+	}
+
+	// Without checks, a provider without a model isn't an error.
+	isolate(t)
+	dir = t.TempDir()
+	t.Chdir(dir)
+	writeFile(t, filepath.Join(dir, "dcum.yaml"), "breaking_changes:\n  provider: openai\n")
+	if _, err := Load(); err != nil {
+		t.Errorf("unexpected error: %v", err)
 	}
 }

@@ -589,10 +589,10 @@ func (r *Root) breakingChanges(row int) {
 	switch result.Status {
 	case breaking.StatusNotChecked:
 		r.breaking.Start(img)
-		r.showStatus("[yellow]Claude is reading the release notes of " + tview.Escape(title) + "…[-]")
+		r.showStatus("[yellow]Reading the release notes of " + tview.Escape(title) + "…[-]")
 		r.refreshTable()
 	case breaking.StatusChecking:
-		r.showStatus("[yellow]Claude is still reading the release notes of " + tview.Escape(title) + "…[-]")
+		r.showStatus("[yellow]Still reading the release notes of " + tview.Escape(title) + "…[-]")
 	case breaking.StatusFailed:
 		// The next b checks again.
 		r.breaking.Forget(img)
@@ -625,7 +625,7 @@ func FormatReport(report breaking.Report) string {
 		b.WriteString("\n\nRead: " + strings.Join(report.Sources, ", "))
 	}
 	if report.Model != "" {
-		fmt.Fprintf(&b, "\n\nChecked by %s, using %d input and %d output tokens. Claude can make mistakes: check the sources before a risky update.", report.Model, report.InputTokens, report.OutputTokens)
+		fmt.Fprintf(&b, "\n\nChecked by %s, using %d input and %d output tokens. Language models make mistakes: check the sources before a risky update.", report.Model, report.InputTokens, report.OutputTokens)
 	}
 	return b.String()
 }

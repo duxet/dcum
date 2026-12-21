@@ -35,14 +35,23 @@ type Config struct {
 		Password string `mapstructure:"password"`
 	} `mapstructure:"web"`
 
-	// BreakingChanges configures asking Claude whether updates break the
-	// services they're for.
+	// BreakingChanges configures asking a language model whether updates
+	// break the services they're for.
 	BreakingChanges struct {
 		// Mode is disabled, manual (checked when asked) or auto (each
 		// selected update is checked).
 		Mode string `mapstructure:"mode"`
-		// Model is the Claude model that reads the release notes.
+		// Provider is anthropic (the Claude API) or openai (any API
+		// compatible with OpenAI's Chat Completions).
+		Provider string `mapstructure:"provider"`
+		// Model is the model that reads the release notes.
 		Model string `mapstructure:"model"`
+		// BaseURL is where the provider's API is, if not at its usual
+		// address, like http://localhost:11434/v1 for Ollama.
+		BaseURL string `mapstructure:"base_url"`
+		// APIKey is the key of the provider's API, if it isn't found
+		// elsewhere, like in ANTHROPIC_API_KEY or OPENAI_API_KEY.
+		APIKey string `mapstructure:"api_key"`
 	} `mapstructure:"breaking_changes"`
 }
 
@@ -53,8 +62,14 @@ const (
 	BreakingChangesAuto     = "auto"
 )
 
+// Providers of the models that check updates for breaking changes.
+const (
+	ProviderAnthropic = "anthropic"
+	ProviderOpenAI    = "openai"
+)
+
 // DefaultBreakingChangesModel is the Claude model used unless
-// breaking_changes.model names another.
+// breaking_changes.model names another. Other providers have no default.
 const DefaultBreakingChangesModel = "claude-opus-5-5"
 
 // Load loads the configuration from file and environment variables.
@@ -72,7 +87,10 @@ func Load() (*Config, error) {
 	viper.SetDefault("ui.show_container", false)
 	viper.SetDefault("web.password", "")
 	viper.SetDefault("breaking_changes.mode", BreakingChangesDisabled)
-	viper.SetDefault("breaking_changes.model", DefaultBreakingChangesModel)
+	viper.SetDefault("breaking_changes.provider", ProviderAnthropic)
+	viper.SetDefault("breaking_changes.model", "")
+	viper.SetDefault("breaking_changes.base_url", "")
+	viper.SetDefault("breaking_changes.api_key", "")
 
 	// Allow environment variables with DCUM_ prefix
 	// Nested keys use underscores: ui.show_container is DCUM_UI_SHOW_CONTAINER.
@@ -106,9 +124,25 @@ func Load() (*Config, error) {
 	default:
 		return nil, fmt.Errorf("invalid breaking_changes.mode %q: must be disabled, manual or auto", cfg.BreakingChanges.Mode)
 	}
+	cfg.BreakingChanges.Provider = strings.ToLower(strings.TrimSpace(cfg.BreakingChanges.Provider))
 	cfg.BreakingChanges.Model = strings.TrimSpace(cfg.BreakingChanges.Model)
-	if cfg.BreakingChanges.Model == "" {
-		cfg.BreakingChanges.Model = DefaultBreakingChangesModel
+	cfg.BreakingChanges.BaseURL = strings.TrimSpace(cfg.BreakingChanges.BaseURL)
+	cfg.BreakingChanges.APIKey = strings.TrimSpace(cfg.BreakingChanges.APIKey)
+	switch cfg.BreakingChanges.Provider {
+	case ProviderAnthropic, "":
+		cfg.BreakingChanges.Provider = ProviderAnthropic
+		if cfg.BreakingChanges.Model == "" {
+			cfg.BreakingChanges.Model = DefaultBreakingChangesModel
+		}
+	case ProviderOpenAI:
+		if cfg.BreakingChanges.Model == "" && cfg.BreakingChanges.Mode != BreakingChangesDisabled {
+			return nil, fmt.Errorf("breaking_changes.model must name a model with provider %s", ProviderOpenAI)
+		}
+	default:
+		return nil, fmt.Errorf("invalid breaking_changes.provider %q: must be anthropic or openai", cfg.BreakingChanges.Provider)
+	}
+	if u := cfg.BreakingChanges.BaseURL; u != "" && !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+		return nil, fmt.Errorf("invalid breaking_changes.base_url %q: must start with http:// or https://", u)
 	}
 
 	// Parsed here rather than by Unmarshal, which would read a bare number

@@ -33,8 +33,12 @@ func Run(opts Options) error {
 	scanner := compose.NewScanner(cfg.ExcludePatterns)
 	checker := registry.NewChecker(cfg.CacheTTL)
 	var analyzer breaking.Checker
-	if cfg.BreakingChanges.Mode != config.BreakingChangesDisabled {
-		analyzer = breaking.NewAnalyzer(cfg.BreakingChanges.Model)
+	if bc := cfg.BreakingChanges; bc.Mode != config.BreakingChangesDisabled {
+		a, err := breaking.NewAnalyzer(breaking.Options{Provider: bc.Provider, Model: bc.Model, BaseURL: bc.BaseURL, APIKey: bc.APIKey})
+		if err != nil {
+			return fmt.Errorf("checking for breaking changes: %w", err)
+		}
+		analyzer = a
 	}
 
 	// Start scanning from current directory

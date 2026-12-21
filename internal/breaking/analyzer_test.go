@@ -100,8 +100,8 @@ func newTestAnalyzer(t *testing.T, fake *fakeClaude) *Analyzer {
 	t.Helper()
 	srv := httptest.NewServer(fake)
 	t.Cleanup(srv.Close)
-	a := newAnalyzer("claude-opus-5-5", filepath.Join(t.TempDir(), "cache.json"),
-		option.WithBaseURL(srv.URL), option.WithAPIKey("test"), option.WithMaxRetries(0))
+	a := newAnalyzer(newClaude("claude-opus-5-5", "", option.WithBaseURL(srv.URL), option.WithAPIKey("test"), option.WithMaxRetries(0)),
+		filepath.Join(t.TempDir(), "cache.json"))
 	a.setup = func(path, service string) (string, error) {
 		return service + ":\n  image: traefik:v2.11.2\n", nil
 	}
@@ -178,7 +178,7 @@ func TestCheckContinuesPausedTurnsAndCaches(t *testing.T) {
 	if _, err := a.Check(context.Background(), testRequest); err != nil {
 		t.Fatal(err)
 	}
-	again := newAnalyzer("claude-opus-5-5", a.cache.path, option.WithBaseURL("http://127.0.0.1:1"))
+	again := newAnalyzer(newClaude("claude-opus-5-5", "", option.WithBaseURL("http://127.0.0.1:1")), a.cache.path)
 	again.setup, again.findNotes = a.setup, a.findNotes
 	cached, err := again.Check(context.Background(), testRequest)
 	if err != nil || cached.Summary != report.Summary {
@@ -254,11 +254,53 @@ func TestPromptWithoutNotes(t *testing.T) {
 func TestFallbacksOnlyForModelsThatHaveThem(t *testing.T) {
 	fake := &fakeClaude{turns: [][]event{turn("tool_use", breakingReport)}}
 	a := newTestAnalyzer(t, fake)
-	a.model = "claude-haiku-4-5"
+	a.model.(*claude).model = "claude-haiku-4-5"
 	if _, err := a.Check(context.Background(), testRequest); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := fake.requests[0]["fallbacks"]; ok || strings.Contains(fake.headers[0].Get("anthropic-beta"), "fallback") {
 		t.Errorf("expected no fallbacks for claude-haiku-4-5, got %v", fake.requests[0]["fallbacks"])
+	}
+}
+
+func TestCacheKeysOfModels(t *testing.T) {
+	keys := map[string]bool{}
+	for _, m := range []model{
+		newClaude("claude-opus-5-5", ""),
+		newClaude("claude-sonnet-5-5", ""),
+		newClaude("claude-opus-5-5", "https://gateway.example.com"),
+		newOpenAI("claude-opus-5-5", "", ""),
+		newOpenAI("qwen3", "http://localhost:11434/v1", ""),
+		newOpenAI("qwen3", "http://localhost:1234/v1", ""),
+	} {
+		keys[newAnalyzer(m, "").cacheKey(testRequest, "proxy: {}\n")] = true
+	}
+	if len(keys) != 6 {
+		t.Errorf("expected each model to have its own cache keys, got %d keys for 6 models", len(keys))
+	}
+}
+
+func TestNewAnalyzer(t *testing.T) {
+	if _, err := NewAnalyzer(Options{Provider: "gemini", Model: "x"}); err == nil || !strings.Contains(err.Error(), `unknown provider "gemini"`) {
+		t.Errorf("expected an error for an unknown provider, got %v", err)
+	}
+	if _, err := NewAnalyzer(Options{Provider: ProviderOpenAI}); err == nil {
+		t.Error("expected an error without a model")
+	}
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	a, err := NewAnalyzer(Options{Provider: ProviderOpenAI, Model: "qwen3", BaseURL: "http://localhost:11434/v1/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m, ok := a.model.(*openAI); !ok || m.baseURL != "http://localhost:11434/v1" {
+		t.Errorf("expected an OpenAI-compatible model at http://localhost:11434/v1, got %#v", a.model)
+	}
+	a, err = NewAnalyzer(Options{Model: "claude-opus-5-5"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := a.model.(*claude); !ok {
+		t.Errorf("expected Claude by default, got %#v", a.model)
 	}
 }

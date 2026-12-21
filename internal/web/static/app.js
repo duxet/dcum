@@ -177,7 +177,7 @@ function breakingReport(img) {
   const { breaking } = img;
   const box = el('div', { className: 'breaking' });
   if (breaking.status === 'checking') {
-    box.append(el('span', { className: 'status' }, el('span', { className: 'spinner' }), 'Claude is reading the release notes…'));
+    box.append(el('span', { className: 'status' }, el('span', { className: 'spinner' }), 'Reading the release notes…'));
   } else if (breaking.status === 'failed') {
     box.append(
       el('span', { className: 'status failed', textContent: 'Breaking-change check failed' }),
@@ -209,7 +209,7 @@ function breakingReport(img) {
     }
     details.append(el('p', {
       className: 'meta',
-      textContent: `Checked by ${breaking.model}, using ${breaking.inputTokens.toLocaleString()} input and ${breaking.outputTokens.toLocaleString()} output tokens. Claude can make mistakes: check the sources before a risky update.`,
+      textContent: `Checked by ${breaking.model}, using ${breaking.inputTokens.toLocaleString()} input and ${breaking.outputTokens.toLocaleString()} output tokens. Language models make mistakes: check the sources before a risky update.`,
     }));
     box.append(details);
   } else {

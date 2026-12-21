@@ -53,7 +53,7 @@ Over plain HTTP the password isn't encrypted, so outside a network you trust, pu
 
 ## Breaking Changes
 
-dcum can ask Claude whether an update breaks your setup. Claude reads the release notes between your version and the one you selected, together with the service's definition in your compose file, and reports only the changes that affect that service: a removed option you set, a renamed environment variable you use, a data migration for the volume you mount. It's off by default. Turn it on in `dcum.yaml`:
+dcum can ask a language model whether an update breaks your setup: Claude by default, or a model of any OpenAI-compatible API, including local ones like Ollama. The model reads the release notes between your version and the one you selected, together with the service's definition in your compose file, and reports only the changes that affect that service: a removed option you set, a renamed environment variable you use, a data migration for the volume you mount. It's off by default. Turn it on in `dcum.yaml`:
 
 ```yaml
 breaking_changes:
@@ -63,11 +63,11 @@ breaking_changes:
 - `manual`: select an update, then press `b` in the terminal UI, or click **Check for breaking changes** under it in the web UI.
 - `auto`: dcum checks each update it selects, and each one you select, as soon as you stop on it for a moment.
 
-The result shows next to the update: ✓ no impact, ⚠ review, or ✗ breaking. Press `b` again, or open it in the web UI, to read what changes, how it affects the service, what to do about it, and the sources Claude used. Claude can make mistakes, so read the sources before a risky update.
+The result shows next to the update: ✓ no impact, ⚠ review, or ✗ breaking. Press `b` again, or open it in the web UI, to read what changes, how it affects the service, what to do about it, and the sources the model used. Language models make mistakes, so read the sources before a risky update.
 
-### Signing in
+### Claude
 
-dcum calls the Claude API with the Anthropic SDK, so it needs a Claude Console account (separate from a claude.ai subscription). The simplest way is to sign in once with the [`ant` CLI](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart), which dcum then uses automatically:
+Without a `provider`, dcum uses the Claude API, with `claude-opus-5-5` unless `model` names another. Claude searches the web for release notes that dcum didn't find. It needs a Claude Console account (separate from a claude.ai subscription). The simplest way is to sign in once with the [`ant` CLI](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart), which dcum then uses automatically:
 
 ```bash
 ant auth login
@@ -79,7 +79,39 @@ Or create an [API key](https://platform.claude.com/keys/api-keys) and set it bef
 export ANTHROPIC_API_KEY='your key'
 ```
 
-The checks are billed to that account, and each report says how many tokens it used. A check costs more when an update spans many releases, or when Claude has to search the web for the release notes. `breaking_changes.model` chooses the model (default `claude-opus-5-5`).
+### OpenAI and compatible APIs
+
+Set `provider: openai` to use any API compatible with OpenAI's Chat Completions, and `model` to the model to use:
+
+```yaml
+breaking_changes:
+  mode: manual
+  provider: openai
+  model: gpt-5
+```
+
+That calls OpenAI with the key in `OPENAI_API_KEY`. For another provider, or a model server on your machine, set `base_url` too:
+
+| Provider | `base_url` |
+|---|---|
+| OpenAI | `https://api.openai.com/v1` (the default) |
+| Ollama | `http://localhost:11434/v1` |
+| LM Studio | `http://localhost:1234/v1` |
+| OpenRouter | `https://openrouter.ai/api/v1` |
+| Google Gemini | `https://generativelanguage.googleapis.com/v1beta/openai` |
+| Mistral | `https://api.mistral.ai/v1` |
+
+```yaml
+breaking_changes:
+  mode: manual
+  provider: openai
+  model: qwen3
+  base_url: http://localhost:11434/v1
+```
+
+Give the key of a provider other than OpenAI in `DCUM_BREAKING_CHANGES_API_KEY` (or `api_key` in the configuration file); `OPENAI_API_KEY` is only sent to OpenAI. Local servers need no key.
+
+The model has to support tool calling. These models can't search the web, so dcum reads pages for them: the `dcum.changelog` link, the links in the release notes, and the links on pages they read, but no other URL, and nothing on a private network. For an image whose release notes aren't on GitHub, set `dcum.changelog` to the page that has them. Small local models miss more than large ones.
 
 ### Where the release notes come from
 
@@ -88,15 +120,15 @@ dcum looks for the image's GitHub repository, in this order:
 1. The `dcum.changelog` label on the service, like `dcum.changelog=https://github.com/traefik/traefik`.
 2. The `org.opencontainers.image.source` label of the image, which many images have.
 
-From a GitHub repository, dcum reads the releases between the two versions and sends them to Claude. Otherwise, or when the repository has none, Claude looks for the release notes on the web, starting from the `dcum.changelog` link if you set one to another page. GitHub allows 60 requests an hour without signing in: set `GITHUB_TOKEN` to a [token](https://github.com/settings/tokens) (with no scopes, for public repositories) to allow more.
+From a GitHub repository, dcum reads the releases between the two versions and sends them to the model. Otherwise, or when the repository has none, the model looks for the release notes itself, starting from the `dcum.changelog` link if you set one to another page. GitHub allows 60 requests an hour without signing in: set `GITHUB_TOKEN` to a [token](https://github.com/settings/tokens) (with no scopes, for public repositories) to allow more.
 
-### What is sent to Claude
+### What is sent to the model
 
-The image name, both versions, the release notes, and the service's definition from your compose file. Values that look like secrets are replaced with `<redacted>` first: environment variables and labels whose names contain words like `password`, `secret`, `token` or `key`, command-line flags like `--api-key=…`, and passwords in URLs. Variable references like `${DB_PASSWORD}` are sent as they are, and dcum never reads your `.env` files for a check. Claude may also search the web and fetch pages about the update.
+The image name, both versions, the release notes, and the service's definition from your compose file. Values that look like secrets are replaced with `<redacted>` first: environment variables and labels whose names contain words like `password`, `secret`, `token` or `key`, command-line flags like `--api-key=…`, and passwords in URLs. Variable references like `${DB_PASSWORD}` are sent as they are, and dcum never reads your `.env` files for a check. With a model on your own machine, none of this leaves it, apart from fetching release notes and pages.
 
-### Cache
+### Cost and cache
 
-Reports are saved in `~/.cache/dcum/breaking_cache.json` for 30 days, so checking the same update again is free. A change to the service's definition, its labels or the model checks it again. Delete the file to check everything again.
+A hosted model bills the checks to your account. Each report says how many tokens it used, and a check uses more when an update spans many releases or the model has to look for the release notes. Reports are saved in `~/.cache/dcum/breaking_cache.json` for 30 days, so checking the same update again is free. A change to the service's definition, its labels, the provider or the model checks it again. Delete the file to check everything again.
 
 ## Configuration
 
@@ -156,12 +188,14 @@ ui:
 
 ### Breaking-Change Checks
 
-`breaking_changes.mode` turns on checking updates with Claude: `disabled` (default), `manual` or `auto`. `breaking_changes.model` chooses the Claude model. See [Breaking Changes](#breaking-changes).
+`breaking_changes.mode` turns on checking updates with a language model: `disabled` (default), `manual` or `auto`. `provider` is `anthropic` (default) or `openai`, for any OpenAI-compatible API, with `model`, `base_url` and `api_key` to choose the model and where it is. See [Breaking Changes](#breaking-changes).
 
 ```yaml
 breaking_changes:
   mode: manual
-  model: claude-opus-5-5
+  provider: openai
+  model: qwen3
+  base_url: http://localhost:11434/v1
 ```
 
 See `dcum.yaml.example` for a complete configuration example.
