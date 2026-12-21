@@ -135,7 +135,10 @@ type UpdateCandidates struct {
 	Major string
 }
 
-func applyTransform(tag string, transformExpr string) string {
+// ApplyTransform turns tag into the version it stands for with transformExpr,
+// the value of a wud.tag.transform label, like "^(\d+)-ls\d+$ => $1". It
+// returns tag itself if transformExpr is empty, invalid or doesn't match.
+func ApplyTransform(tag string, transformExpr string) string {
 	if transformExpr == "" {
 		return tag
 	}
@@ -267,7 +270,7 @@ func (c *Checker) GetUpdateCandidates(imageName, currentVersion string, includeR
 		var candidates UpdateCandidates
 
 		// Apply transform to current version if specified
-		transformedCurrent := applyTransform(currentVersion, transformExpr)
+		transformedCurrent := ApplyTransform(currentVersion, transformExpr)
 		currentV, err := semver.NewVersion(transformedCurrent)
 		if err != nil {
 			return candidates, ErrNotVersion
@@ -320,7 +323,7 @@ func (c *Checker) GetUpdateCandidates(imageName, currentVersion string, includeR
 				continue
 			}
 
-			transformedTag := applyTransform(tag, transformExpr)
+			transformedTag := ApplyTransform(tag, transformExpr)
 			v, err := semver.NewVersion(transformedTag)
 			if err != nil {
 				continue

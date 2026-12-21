@@ -159,7 +159,7 @@ func TestApplyTransform(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			output := applyTransform(tc.tag, tc.transformExpr)
+			output := ApplyTransform(tc.tag, tc.transformExpr)
 			if output != tc.expected {
 				t.Errorf("Expected %q, got %q", tc.expected, output)
 			}
