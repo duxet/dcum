@@ -11,7 +11,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/go-containerregistry/pkg/name"
@@ -150,6 +153,30 @@ func TestApplyTransform(t *testing.T) {
 			expected:      "1.43.2.10687-563d026ea",
 		},
 		{
+			name:          "Invalid pattern",
+			tag:           "1.43.2",
+			transformExpr: "^(1 => $1",
+			expected:      "1.43.2",
+		},
+		{
+			name:          "Two arrows",
+			tag:           "1.43.2",
+			transformExpr: "^1 => 2 => 3",
+			expected:      "1.43.2",
+		},
+		{
+			name:          "No spaces around the arrow",
+			tag:           "release-1.43.2",
+			transformExpr: `^release-(.+)$=>$1`,
+			expected:      "1.43.2",
+		},
+		{
+			name:          "Reordered groups",
+			tag:           "2-alpine-1.43",
+			transformExpr: `^(\d+)-alpine-(\d+\.\d+)$ => $2.$1`,
+			expected:      "1.43.2",
+		},
+		{
 			name:          "Alpine suffix strip",
 			tag:           "3.15.0-alpine",
 			transformExpr: `^(\d+\.\d+\.\d+)-alpine$$ => $$1`,
@@ -202,6 +229,8 @@ func TestPrecision(t *testing.T) {
 		"4.0.0-ls123":  3,
 		"v3.0.0-rc1":   3,
 		"7.2.4-alpine": 3,
+		"1.2.3.4":      4,
+		"latest":       0,
 	} {
 		if got := precision(tag); got != want {
 			t.Errorf("precision(%q) = %d, want %d", tag, got, want)
@@ -371,5 +400,217 @@ func TestGetUpdateCandidatesNotVersion(t *testing.T) {
 	// A transform can turn a tag into a version.
 	if _, err := c.GetUpdateCandidates("alpine", "edge", "", "", "^edge$ => 0.0.0", false); err != nil {
 		t.Errorf("with a transform: got error %v, want none", err)
+	}
+}
+
+func TestGetUpdateCandidatesPicksTheNewest(t *testing.T) {
+	const strip = `^(\d+\.\d+\.\d+)-r\d+$ => $1`
+	for _, tc := range []struct {
+		name                                 string
+		current, include, exclude, transform string
+		tags                                 []string
+		want                                 UpdateCandidates
+	}{
+		{
+			name:    "versions compare as numbers, in any order",
+			current: "1.0.9",
+			tags:    []string{"1.0.10", "10.0.0", "1.0.2", "1.10.0", "9.0.0", "1.9.0"},
+			want:    UpdateCandidates{Patch: "1.0.10", Minor: "1.10.0", Major: "10.0.0"},
+		},
+		{
+			name:    "no older versions",
+			current: "2.1.1",
+			tags:    []string{"2.1.1", "2.1.0", "2.0.9", "1.9.9"},
+		},
+		{
+			name:    "no tags",
+			current: "1.0.0",
+		},
+		{
+			name:    "tags that aren't versions are ignored",
+			current: "1.0.0",
+			tags:    []string{"latest", "edge", "3f2a1b0", "20240101", "sha256-0123.sig", "1.0.1"},
+			want:    UpdateCandidates{Patch: "1.0.1"},
+		},
+		{
+			name:    "no pre-releases for a release",
+			current: "1.0.0",
+			tags:    []string{"1.0.1", "1.1.0-beta1", "2.0.0-rc1"},
+			want:    UpdateCandidates{Patch: "1.0.1"},
+		},
+		{
+			name:    "a pre-release updates to its release",
+			current: "v3.0.0-rc1",
+			tags:    []string{"v3.0.0-beta1", "v3.0.0-rc1", "v3.0.0-rc2", "v3.0.0"},
+			want:    UpdateCandidates{Patch: "v3.0.0"},
+		},
+		{
+			name:    "dates",
+			current: "2024.01.5",
+			tags:    []string{"2024.01.6", "2024.02.0", "2025.01.0", "2023.12.9"},
+			want:    UpdateCandidates{Patch: "2024.01.6", Minor: "2024.02.0", Major: "2025.01.0"},
+		},
+		{
+			name:    "excluded tags",
+			current: "1.0.0", exclude: `^2\.|^1\.0\.2$`,
+			tags: []string{"1.0.1", "1.0.2", "2.0.0", "3.0.0"},
+			want: UpdateCandidates{Patch: "1.0.1", Major: "3.0.0"},
+		},
+		{
+			name:    "exclude wins over include",
+			current: "1.0.0", include: `^\d+\.\d+\.\d+$`, exclude: `^1\.1\.`,
+			tags: []string{"1.0.1", "1.1.0", "1.2.0-alpine"},
+			want: UpdateCandidates{Patch: "1.0.1"},
+		},
+		{
+			// The compose file needs the tag, not the version it stands for.
+			name:    "transformed tags are suggested as they are",
+			current: "4.0.0-r7", transform: strip,
+			tags: []string{"4.0.0-r7", "4.0.0-r8", "4.0.1-r1", "4.1.0-r2", "5.0.0-r3"},
+			want: UpdateCandidates{Patch: "4.0.1-r1", Minor: "4.1.0-r2", Major: "5.0.0-r3"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newChecker("", time.Hour)
+			fakeTags(c, tc.tags...)
+			got, err := c.GetUpdateCandidates("team/app", tc.current, tc.include, tc.exclude, tc.transform, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Errorf("got %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestGetUpdateCandidatesErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name, image, include, exclude string
+		listErr                       error
+		wantErr                       string
+	}{
+		{"invalid image name", "Team/App", "", "", nil, "parsing repo name"},
+		{"invalid include label", "team/app", "[", "", nil, "invalid include regex ["},
+		{"invalid exclude label", "team/app", "", "(", nil, "invalid exclude regex ("},
+		{"registry error", "team/app", "", "", errors.New("registry is down"), "listing tags: registry is down"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newChecker("", time.Hour)
+			c.listTags = func(context.Context, name.Repository) ([]string, error) {
+				return []string{"1.0.0", "1.0.1"}, tc.listErr
+			}
+			got, err := c.GetUpdateCandidates(tc.image, "1.0.0", tc.include, tc.exclude, "", false)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("got %+v and error %v, want an error with %q", got, err, tc.wantErr)
+			}
+			if errors.Is(err, ErrNotVersion) {
+				t.Errorf("error %v says that the tag isn't a version", err)
+			}
+		})
+	}
+}
+
+func TestFailedLookupsAreNotCached(t *testing.T) {
+	c := newChecker("", time.Hour)
+	c.listTags = func(context.Context, name.Repository) ([]string, error) {
+		return nil, errors.New("registry is down")
+	}
+	if _, err := c.GetUpdateCandidates("nginx", "1.0.0", "", "", "", false); err == nil {
+		t.Fatal("the lookup succeeded, want the registry's error")
+	}
+
+	// The next check asks the registry again.
+	fakeTags(c, "1.0.0", "1.0.1")
+	got, err := c.GetUpdateCandidates("nginx", "1.0.0", "", "", "", false)
+	if want := (UpdateCandidates{Patch: "1.0.1"}); err != nil || got != want {
+		t.Errorf("after a failed lookup: got %+v and error %v, want %+v", got, err, want)
+	}
+}
+
+func TestCacheKeepsLabelsApart(t *testing.T) {
+	c := newChecker("", time.Hour)
+	lookups := fakeTags(c, "1.0.0", "1.0.1", "1.1.0", "2.0.0")
+	for _, tc := range []struct {
+		image, current, include, exclude, transform string
+		want                                        UpdateCandidates
+	}{
+		{"app", "1.0.0", "", "", "", UpdateCandidates{Patch: "1.0.1", Minor: "1.1.0", Major: "2.0.0"}},
+		{"app", "1.0.1", "", "", "", UpdateCandidates{Minor: "1.1.0", Major: "2.0.0"}},
+		{"app", "1.0.0", `^1\.`, "", "", UpdateCandidates{Patch: "1.0.1", Minor: "1.1.0"}},
+		{"app", "1.0.0", "", `^1\.`, "", UpdateCandidates{Major: "2.0.0"}},
+		{"app", "1.0.0", "", "", `^2\.0\.0$ => 1.0.2`, UpdateCandidates{Patch: "2.0.0", Minor: "1.1.0"}},
+	} {
+		got, err := c.GetUpdateCandidates(tc.image, tc.current, tc.include, tc.exclude, tc.transform, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != tc.want {
+			t.Errorf("%+v: got %+v", tc, got)
+		}
+	}
+	if *lookups != 5 {
+		t.Errorf("listed tags %d times, want 5: one for each image, version and labels", *lookups)
+	}
+}
+
+func TestSameLookupsAtOnceShareOneRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newChecker("", 0) // so that only sharing can save requests
+		gate := make(chan struct{})
+		var requests atomic.Int32
+		c.listTags = func(context.Context, name.Repository) ([]string, error) {
+			requests.Add(1)
+			<-gate
+			return []string{"1.0.0", "1.0.1"}, nil
+		}
+
+		var wg sync.WaitGroup
+		for range 5 {
+			wg.Go(func() {
+				got, err := c.GetUpdateCandidates("nginx", "1.0.0", "", "", "", false)
+				if err != nil || got.Patch != "1.0.1" {
+					t.Errorf("got %+v and error %v, want patch update 1.0.1", got, err)
+				}
+			})
+		}
+		synctest.Wait() // until all of them wait for the registry
+		close(gate)
+		wg.Wait()
+		if got := requests.Load(); got != 1 {
+			t.Errorf("sent %d requests, want 1", got)
+		}
+	})
+}
+
+func TestNewCheckerCachesInTheUserCacheDirectory(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
+	t.Setenv("LocalAppData", filepath.Join(home, "cache"))
+
+	c := NewChecker(time.Hour)
+	fakeTags(c, "1.0.0", "1.0.1")
+	want, err := c.GetUpdateCandidates("nginx", "1.0.0", "", "", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cacheDir, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(cacheDir, "dcum", "registry_cache.json")); err != nil {
+		t.Errorf("no cache file: %v", err)
+	}
+
+	// The next start of dcum uses it.
+	next := NewChecker(time.Hour)
+	lookups := fakeTags(next)
+	got, err := next.GetUpdateCandidates("nginx", "1.0.0", "", "", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want || *lookups != 0 {
+		t.Errorf("got %+v after %d lookups, want %+v from the cache", got, *lookups, want)
 	}
 }

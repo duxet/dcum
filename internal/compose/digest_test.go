@@ -66,6 +66,11 @@ func TestSplitImage(t *testing.T) {
 		{"localhost:5000/team/app:1.0@" + oldDigest, "localhost:5000/team/app", "1.0", oldDigest},
 		{"localhost:5000/team/app@" + oldDigest, "localhost:5000/team/app", oldDigest, ""},
 		{"redis:${REDIS_VERSION}@" + oldDigest, "redis", "${REDIS_VERSION}", oldDigest},
+		// Neither a registry's port nor a variable's default is a tag.
+		{"localhost:5000/team/app", "localhost:5000/team/app", "", ""},
+		{"${IMAGE:-team/app:1.0}", "${IMAGE:-team/app:1.0}", "", ""},
+		{"${REGISTRY:-localhost:5000}/team/app:1.0", "${REGISTRY:-localhost:5000}/team/app", "1.0", ""},
+		{"redis:${REDIS_VERSION:-7.2.4}", "redis", "${REDIS_VERSION:-7.2.4}", ""},
 	} {
 		name, tag, digest := splitImage(tc.image)
 		if name != tc.name || tag != tc.tag || digest != tc.digest {

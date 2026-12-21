@@ -2,9 +2,12 @@ package registry
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -56,5 +59,42 @@ func TestDigestOfMissingTag(t *testing.T) {
 	image, _ := manifestRegistry(t, true)
 	if got, err := Digest(image, "9.9.9"); err == nil {
 		t.Errorf("got %s, want an error", got)
+	}
+}
+
+func TestDigestUsesDockerCredentials(t *testing.T) {
+	image, want := manifestRegistry(t, true)
+	backend, _, _ := strings.Cut(image, "/")
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if user, password, _ := r.BasicAuth(); user != "me" || password != "secret" {
+			w.Header().Set("WWW-Authenticate", `Basic realm="dcum test"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		httputil.NewSingleHostReverseProxy(&url.URL{Scheme: "http", Host: backend}).ServeHTTP(w, r)
+	}))
+	t.Cleanup(proxy.Close)
+	private := strings.TrimPrefix(proxy.URL, "http://")
+
+	auth := base64.StdEncoding.EncodeToString([]byte("me:secret"))
+	dockerConfig(t, fmt.Sprintf(`{"auths": {%q: {"auth": %q}}}`, private, auth))
+	if got, err := Digest(private+"/team/app", "1.1.0"); err != nil || got != want {
+		t.Errorf("with credentials: got %q and error %v, want %s", got, err, want)
+	}
+
+	dockerConfig(t, `{}`)
+	if got, err := Digest(private+"/team/app", "1.1.0"); err == nil {
+		t.Errorf("without credentials: got %s, want an error", got)
+	}
+}
+
+func TestDigestOfInvalidImage(t *testing.T) {
+	for _, tc := range []struct{ image, tag string }{
+		{"Team/App", "1.1.0"},
+		{"team/app", "not a tag"},
+	} {
+		if got, err := Digest(tc.image, tc.tag); err == nil || !strings.Contains(err.Error(), "parsing image name") {
+			t.Errorf("%s:%s: got %q and error %v, want one about the image name", tc.image, tc.tag, got, err)
+		}
 	}
 }

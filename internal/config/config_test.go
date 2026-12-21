@@ -160,3 +160,142 @@ func TestLoadWebPasswordFromEnv(t *testing.T) {
 		t.Errorf("expected the password from DCUM_WEB_PASSWORD, got %q", cfg.Web.Password)
 	}
 }
+
+func TestLoadDefaults(t *testing.T) {
+	isolate(t)
+	t.Chdir(t.TempDir())
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if want := []string{"**/node_modules/**", "**/.git/**", "**/vendor/**"}; !slices.Equal(cfg.ExcludePatterns, want) {
+		t.Errorf("expected default exclude patterns %q, got %q", want, cfg.ExcludePatterns)
+	}
+	if cfg.UI.ShowContainer {
+		t.Error("expected the container column to be off by default")
+	}
+	if cfg.Web.Password != "" {
+		t.Errorf("expected no default password, got %q", cfg.Web.Password)
+	}
+}
+
+func TestLoadAllSettingsFromFile(t *testing.T) {
+	isolate(t)
+	dir := t.TempDir()
+	t.Chdir(dir)
+	writeFile(t, filepath.Join(dir, "dcum.yaml"), `exclude_patterns:
+  - "**/old/**"
+  - "backup/**"
+autoselect_max: Minor
+cache_ttl: 90m
+ui:
+  show_container: true
+web:
+  password: s3cret
+`)
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	// The patterns replace the default ones.
+	if want := []string{"**/old/**", "backup/**"}; !slices.Equal(cfg.ExcludePatterns, want) {
+		t.Errorf("expected exclude patterns %q, got %q", want, cfg.ExcludePatterns)
+	}
+	if cfg.AutoSelectMax != "minor" || cfg.CacheTTL != 90*time.Minute || !cfg.UI.ShowContainer || cfg.Web.Password != "s3cret" {
+		t.Errorf("expected the settings from dcum.yaml, got %+v", cfg)
+	}
+}
+
+func TestLoadPrefersEnvOverFile(t *testing.T) {
+	isolate(t)
+	dir := t.TempDir()
+	t.Chdir(dir)
+	writeFile(t, filepath.Join(dir, "dcum.yaml"), "autoselect_max: patch\ncache_ttl: 2h\nweb:\n  password: from-file\n")
+	t.Setenv("DCUM_AUTOSELECT_MAX", "minor")
+	t.Setenv("DCUM_WEB_PASSWORD", "from-env")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.AutoSelectMax != "minor" || cfg.Web.Password != "from-env" {
+		t.Errorf("expected autoselect_max and the password from the environment, got %q and %q", cfg.AutoSelectMax, cfg.Web.Password)
+	}
+	if cfg.CacheTTL != 2*time.Hour {
+		t.Errorf("expected cache_ttl 2h from the file, got %v", cfg.CacheTTL)
+	}
+}
+
+func TestLoadExampleConfig(t *testing.T) {
+	example, err := os.ReadFile(filepath.Join("..", "..", "dcum.yaml.example"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	isolate(t)
+	dir := t.TempDir()
+	t.Chdir(dir)
+	writeFile(t, filepath.Join(dir, "dcum.yaml"), string(example))
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("dcum.yaml.example doesn't load: %v", err)
+	}
+	if !slices.Contains(cfg.ExcludePatterns, "**/.venv/**") {
+		t.Errorf("expected the example's exclude patterns, got %q", cfg.ExcludePatterns)
+	}
+}
+
+func TestLoadBrokenFile(t *testing.T) {
+	for name, content := range map[string]string{
+		"not YAML":   "exclude_patterns: [\n",
+		"wrong type": "ui:\n  show_container: sometimes\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			isolate(t)
+			dir := t.TempDir()
+			t.Chdir(dir)
+			writeFile(t, filepath.Join(dir, "dcum.yaml"), content)
+
+			if cfg, err := Load(); err == nil {
+				t.Errorf("expected an error, got %+v", cfg)
+			}
+		})
+	}
+}
+
+func TestFindConfigFileOrder(t *testing.T) {
+	isolate(t)
+	dir, home := t.TempDir(), os.Getenv("HOME")
+	t.Chdir(dir)
+
+	// Each file takes precedence over the ones before it.
+	for _, tc := range []struct{ path, want string }{
+		{filepath.Join(home, "dcum.yml"), filepath.Join(home, "dcum.yml")},
+		{filepath.Join(home, "dcum.yaml"), filepath.Join(home, "dcum.yaml")},
+		{filepath.Join(home, ".config", "dcum", "dcum.yaml"), filepath.Join(home, ".config", "dcum", "dcum.yaml")},
+		{filepath.Join(dir, "dcum.yml"), "dcum.yml"},
+		{filepath.Join(dir, "dcum.yaml"), "dcum.yaml"},
+	} {
+		writeFile(t, tc.path, "")
+		if got := findConfigFile(); got != tc.want {
+			t.Errorf("after adding %s: expected %q, got %q", tc.path, tc.want, got)
+		}
+	}
+}
+
+func TestFindConfigFileIgnoresDirectories(t *testing.T) {
+	isolate(t)
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := os.Mkdir(filepath.Join(dir, "dcum.yaml"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(os.Getenv("HOME"), "dcum.yaml")
+	writeFile(t, want, "")
+
+	if got := findConfigFile(); got != want {
+		t.Errorf("expected %q, got %q", want, got)
+	}
+}

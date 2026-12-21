@@ -1,6 +1,8 @@
 package compose
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -172,6 +174,42 @@ func TestUpdateImagesRefusesWhatItCantChange(t *testing.T) {
 			wantErr: "now sets its image to nginx:1.26.0, not version 1.25.0",
 		},
 		{
+			name:    "service removed since the scan",
+			files:   map[string]string{"docker-compose.yml": "services:\n  web:\n    image: nginx:1.25.0\n"},
+			select_: map[string]string{"web": "1.25.5"},
+			change: func(dir string) {
+				_ = os.WriteFile(filepath.Join(dir, "docker-compose.yml"), []byte("services:\n  proxy:\n    image: nginx:1.25.0\n"), 0644)
+			},
+			wantErr: "its image isn't set in this file",
+		},
+		{
+			name:    "file broken since the scan",
+			files:   map[string]string{"docker-compose.yml": "services:\n  web:\n    image: nginx:1.25.0\n"},
+			select_: map[string]string{"web": "1.25.5"},
+			change: func(dir string) {
+				_ = os.WriteFile(filepath.Join(dir, "docker-compose.yml"), []byte("services:\n  web:\n    image: [nginx:1.25.0\n"), 0644)
+			},
+			wantErr: "docker-compose.yml: yaml:",
+		},
+		{
+			name: "variable removed from .env since the scan",
+			files: map[string]string{
+				"docker-compose.yml": "services:\n  app:\n    image: myorg/app:${APP_VERSION}\n",
+				".env":               "APP_VERSION=1.2.0\n",
+			},
+			select_: map[string]string{"app": "1.3.0"},
+			change: func(dir string) {
+				_ = os.WriteFile(filepath.Join(dir, ".env"), []byte("# APP_VERSION=1.2.0\n"), 0644)
+			},
+			wantErr: "APP_VERSION isn't set in the file",
+		},
+		{
+			name:    "whole image from a variable",
+			files:   map[string]string{"docker-compose.yml": "services:\n  web:\n    image: ${WEB_IMAGE:-nginx:1.25.0}\n"},
+			select_: map[string]string{"web": "1.25.5"},
+			wantErr: "can't update web",
+		},
+		{
 			name: "no file is written when one service fails",
 			files: map[string]string{
 				"docker-compose.yml": "services:\n  app:\n    image: myorg/app:${APP_VERSION}\n  tools:\n    image: alpine:${ALPINE_TAG:-3.19.0}\n",
@@ -239,4 +277,132 @@ func TestUpdateImagesEnvFile(t *testing.T) {
 			assertFile(t, filepath.Join(dir, ".env"), env)
 		})
 	}
+}
+
+func TestUpdateImagesKeepsHowFilesAreWritten(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		files, want map[string]string
+	}{
+		{
+			name:  "Windows line endings",
+			files: map[string]string{"compose.yaml": "services:\r\n  web:\r\n    image: 'nginx:1.25.0'\r\n    restart: always\r\n"},
+			want:  map[string]string{"compose.yaml": "services:\r\n  web:\r\n    image: 'nginx:1.25.5'\r\n    restart: always\r\n"},
+		},
+		{
+			name:  "byte order mark",
+			files: map[string]string{"compose.yaml": "\ufeffservices:\n  web:\n    image: nginx:1.25.0\n"},
+			want:  map[string]string{"compose.yaml": "\ufeffservices:\n  web:\n    image: nginx:1.25.5\n"},
+		},
+		{
+			name:  "no newline at the end",
+			files: map[string]string{"compose.yaml": "services:\n  web:\n    image: nginx:1.25.0"},
+			want:  map[string]string{"compose.yaml": "services:\n  web:\n    image: nginx:1.25.5"},
+		},
+		{
+			name:  "characters of several bytes before the image",
+			files: map[string]string{"compose.yaml": "# zażółć 🐳\nservices:\n  web: {hostname: \"żółw-🐢\", image: \"nginx:1.25.0\"} # ł\n"},
+			want:  map[string]string{"compose.yaml": "# zażółć 🐳\nservices:\n  web: {hostname: \"żółw-🐢\", image: \"nginx:1.25.5\"} # ł\n"},
+		},
+		{
+			name:  "image merged from a list of anchors",
+			files: map[string]string{"compose.yaml": "x-a: &a\n  restart: always\nx-b: &b\n  image: nginx:1.25.0\nservices:\n  web:\n    <<: [*a, *b]\n"},
+			want:  map[string]string{"compose.yaml": "x-a: &a\n  restart: always\nx-b: &b\n  image: nginx:1.25.5\nservices:\n  web:\n    <<: [*a, *b]\n"},
+		},
+		{
+			name:  "service's own image over a merged one",
+			files: map[string]string{"compose.yaml": "x-b: &b\n  image: nginx:1.25.0\nservices:\n  web:\n    <<: *b\n    image: caddy:2.7.0\n"},
+			want:  map[string]string{"compose.yaml": "x-b: &b\n  image: nginx:1.25.0\nservices:\n  web:\n    <<: *b\n    image: caddy:1.25.5\n"},
+		},
+		{
+			name:  "registry from a variable",
+			files: map[string]string{"compose.yaml": "services:\n  web:\n    image: ${REGISTRY:-localhost:5000}/nginx:1.25.0\n"},
+			want:  map[string]string{"compose.yaml": "services:\n  web:\n    image: ${REGISTRY:-localhost:5000}/nginx:1.25.5\n"},
+		},
+		{
+			name: ".env with Windows line endings",
+			files: map[string]string{
+				"compose.yaml": "services:\n  web:\n    image: nginx:$WEB_VERSION\n",
+				".env":         "WEB_VERSION=1.25.0\r\nOTHER=1.25.0\r\n",
+			},
+			want: map[string]string{".env": "WEB_VERSION=1.25.5\r\nOTHER=1.25.0\r\n"},
+		},
+		{
+			// Only the last definition counts, and similar names don't.
+			name: ".env that sets the variable twice",
+			files: map[string]string{
+				"compose.yaml": "services:\n  web:\n    image: nginx:${WEB_VERSION}\n",
+				".env":         "WEB_VERSION=1.24.0\nWEB_VERSION = '1.25.0'  # current\nMY_WEB_VERSION=1.25.0\nWEB_VERSION_OLD=1.25.0\n# WEB_VERSION=1.25.0\n",
+			},
+			want: map[string]string{".env": "WEB_VERSION=1.24.0\nWEB_VERSION = '1.25.5'  # current\nMY_WEB_VERSION=1.25.0\nWEB_VERSION_OLD=1.25.0\n# WEB_VERSION=1.25.0\n"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, images := scan(t, tc.files)
+			selectVersions(t, images, map[string]string{"web": "1.25.5"})
+			if err := NewScanner(nil).UpdateImages(images, nil); err != nil {
+				t.Fatalf("UpdateImages failed: %v", err)
+			}
+			for name, content := range tc.files {
+				if want, ok := tc.want[name]; ok {
+					content = want
+				}
+				assertFile(t, filepath.Join(dir, name), content)
+			}
+		})
+	}
+}
+
+func TestUpdateImagesKeepsFilePermissions(t *testing.T) {
+	dir, images := scan(t, map[string]string{
+		"compose.yaml": "services:\n  web:\n    image: nginx:${WEB_VERSION}\n",
+		".env":         "WEB_VERSION=1.25.0\nDB_PASSWORD=secret\n",
+	})
+	path := filepath.Join(dir, ".env")
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selectVersions(t, images, map[string]string{"web": "1.25.5"})
+	if err := NewScanner(nil).UpdateImages(images, nil); err != nil {
+		t.Fatalf("UpdateImages failed: %v", err)
+	}
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Mode() != before.Mode() {
+		t.Errorf(".env has mode %v after saving, want %v", after.Mode(), before.Mode())
+	}
+	assertFile(t, path, "WEB_VERSION=1.25.5\nDB_PASSWORD=secret\n")
+}
+
+func TestUpdateImagesInSeveralFiles(t *testing.T) {
+	content := "services:\n  web:\n    image: nginx:1.25.0\n"
+	dirA, imagesA := scan(t, map[string]string{"compose.yaml": content})
+	dirB, imagesB := scan(t, map[string]string{"compose.yaml": content})
+	images := append(imagesA, imagesB...)
+	images[0].NewVersion, images[1].NewVersion = "1.25.5", "1.27.4"
+
+	// If one of the files is gone, the other isn't written either.
+	pathA, pathB := filepath.Join(dirA, "compose.yaml"), filepath.Join(dirB, "compose.yaml")
+	if err := os.Remove(pathB); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewScanner(nil).UpdateImages(images, nil); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("got error %v, want one about the missing file", err)
+	}
+	assertFile(t, pathA, content)
+
+	if err := os.WriteFile(pathB, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewScanner(nil).UpdateImages(images, nil); err != nil {
+		t.Fatalf("UpdateImages failed: %v", err)
+	}
+	assertFile(t, pathA, "services:\n  web:\n    image: nginx:1.25.5\n")
+	assertFile(t, pathB, "services:\n  web:\n    image: nginx:1.27.4\n")
 }

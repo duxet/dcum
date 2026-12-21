@@ -1,7 +1,10 @@
 package compose
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -500,5 +503,90 @@ func TestScanner_Skipped(t *testing.T) {
 	}
 	if len(s.Skipped()) != 0 {
 		t.Errorf("Expected no skipped files after removing the bad one, got %v", s.Skipped())
+	}
+}
+
+func TestScanner_FindsComposeFiles(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{
+		"compose.yaml",
+		"a/compose.yml",
+		"a/b/docker-compose.yaml",
+		"c/docker-compose.yml",
+		// Not compose files, or in a hidden directory.
+		"docker-compose.yml.bak",
+		"compose.json",
+		"stack.yml",
+		".backup/compose.yaml",
+		"a/.old/docker-compose.yml",
+	} {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("services:\n  web:\n    image: nginx:1.25.0\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	images, err := NewScanner(nil).Scan(dir)
+	if err != nil {
+		t.Fatalf("Scan failed: %v", err)
+	}
+	var got []string
+	for _, img := range images {
+		rel, err := filepath.Rel(dir, img.FilePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, filepath.ToSlash(rel))
+	}
+	slices.Sort(got)
+	want := []string{"a/b/docker-compose.yaml", "a/compose.yml", "c/docker-compose.yml", "compose.yaml"}
+	if !slices.Equal(got, want) {
+		t.Errorf("Expected images from %q, got %q", want, got)
+	}
+}
+
+func TestScanner_ReadsServices(t *testing.T) {
+	_, images := scan(t, map[string]string{"compose.yaml": `services:
+  api:
+    image: localhost:5000/team/api
+    container_name: my-api
+    labels:
+      - 'wud.tag.include=^\d+\.\d+$$'
+      - dcum.autoselect.max=minor
+  built:
+    build: .
+  web:
+    image: nginx:1.25.0
+    labels:
+      dcum.autoselect.max: patch
+`})
+	// A service that's only built has no image to update.
+	if len(images) != 2 {
+		t.Fatalf("Expected the images of api and web, got %+v", images)
+	}
+	api, web := images[0], images[1]
+	// Without a tag, Docker uses latest.
+	if api.ServiceName != "api" || api.ImageName != "localhost:5000/team/api" || api.CurrentVersion != "latest" {
+		t.Errorf("Expected api with localhost:5000/team/api latest, got %s with %s %s", api.ServiceName, api.ImageName, api.CurrentVersion)
+	}
+	if api.ContainerName != "my-api" {
+		t.Errorf("Expected container name my-api, got %q", api.ContainerName)
+	}
+	// Labels can be a list or a mapping; $$ stands for $ in both.
+	if want := map[string]string{"wud.tag.include": `^\d+\.\d+$`, "dcum.autoselect.max": "minor"}; !maps.Equal(api.Labels, want) {
+		t.Errorf("Expected api labels %q, got %q", want, api.Labels)
+	}
+	if want := map[string]string{"dcum.autoselect.max": "patch"}; !maps.Equal(web.Labels, want) {
+		t.Errorf("Expected web labels %q, got %q", want, web.Labels)
+	}
+}
+
+func TestScanner_MissingDirectory(t *testing.T) {
+	images, err := NewScanner(nil).Scan(filepath.Join(t.TempDir(), "missing"))
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Expected an error for a directory that doesn't exist, got %v and images %v", err, images)
 	}
 }

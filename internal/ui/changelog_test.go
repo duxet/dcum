@@ -2,6 +2,10 @@ package ui
 
 import (
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -101,6 +105,21 @@ func TestChangelogURL(t *testing.T) {
 			current: "1.0.0",
 			labels:  map[string]string{"wud.link.changelog": "--help"},
 			wantErr: "which isn't a web address",
+		},
+		{
+			name:    "address without a host",
+			current: "1.0.0",
+			labels:  map[string]string{"wud.link.changelog": "https:///changes"},
+			wantErr: "which isn't a web address",
+		},
+		{
+			name:    "empty wud.link.changelog",
+			current: "1.0.0",
+			labels: map[string]string{
+				"wud.link.changelog": "  ",
+				"wud.link.template":  "https://example.com/${raw}",
+			},
+			want: "https://example.com/1.0.0",
 		},
 	}
 	for _, tc := range tests {
@@ -225,5 +244,51 @@ func TestChangelogSaysHowToAddALink(t *testing.T) {
 	case link := <-opened:
 		t.Errorf("opened %q for a service without a changelog link", link)
 	default:
+	}
+}
+
+func TestOpenInBrowser(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("uses a fake xdg-open")
+	}
+	// A fake xdg-open writes down the address and fails for some.
+	dir := t.TempDir()
+	log := filepath.Join(dir, "opened")
+	script := "#!/bin/sh\necho \"$1\" >> '" + log + "'\ncase \"$1\" in */fail) exit 3;; esac\n"
+	if err := os.WriteFile(filepath.Join(dir, "xdg-open"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+
+	// Over SSH there's no display, so nothing is started.
+	t.Setenv("DISPLAY", "")
+	t.Setenv("WAYLAND_DISPLAY", "")
+	if err := openInBrowser("https://example.com/ssh"); !errors.Is(err, errNoDisplay) {
+		t.Errorf("without a display: got error %v, want %v", err, errNoDisplay)
+	}
+
+	t.Setenv("DISPLAY", ":0")
+	if err := openInBrowser("https://example.com/x11"); err != nil {
+		t.Errorf("with DISPLAY: got error %v", err)
+	}
+	t.Setenv("DISPLAY", "")
+	t.Setenv("WAYLAND_DISPLAY", "wayland-0")
+	if err := openInBrowser("https://example.com/wayland?a=1&b=$(id)"); err != nil {
+		t.Errorf("with WAYLAND_DISPLAY: got error %v", err)
+	}
+	if err := openInBrowser("https://example.com/fail"); err == nil || !strings.Contains(err.Error(), "xdg-open failed") {
+		t.Errorf("got error %v, want one that says that xdg-open failed", err)
+	}
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "https://example.com/x11\nhttps://example.com/wayland?a=1&b=$(id)\nhttps://example.com/fail\n"; string(data) != want {
+		t.Errorf("opened\n%swant\n%s", data, want)
+	}
+
+	t.Setenv("PATH", t.TempDir())
+	if err := openInBrowser("https://example.com"); !errors.Is(err, exec.ErrNotFound) {
+		t.Errorf("without xdg-open: got error %v, want %v", err, exec.ErrNotFound)
 	}
 }

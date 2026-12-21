@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -637,5 +638,154 @@ func TestCheckMarksTagsThatArentVersions(t *testing.T) {
 	}
 	if code, _ := do(t, ts, http.MethodPut, "/api/images/1", `{"selected":"edge"}`); code == http.StatusNoContent {
 		t.Error("selected a version for an image that can't be checked")
+	}
+}
+
+func TestStateDescribesImages(t *testing.T) {
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"compose.yaml": "services:\n  app:\n    image: team/app:${APP_VERSION}\n    container_name: my-app\n  web:\n    image: nginx:1.25.0\n",
+		".env":         "APP_VERSION=1.2.0\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	images, err := compose.NewScanner(nil).Scan(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{AutoSelectMax: "major"}
+	cfg.UI.ShowContainer = true
+	checker := &fakeChecker{results: map[string]registry.UpdateCandidates{
+		"team/app:1.2.0": {Patch: "1.2.1", Major: "2.0.0"},
+		"nginx:1.25.0":   {},
+	}}
+	_, ts := newServer(t, cfg, dir, images, checker)
+
+	code, body := do(t, ts, http.MethodGet, "/api/state", "")
+	if code != http.StatusOK {
+		t.Fatalf("got %d %s", code, body)
+	}
+	// The page reads these names, so check the JSON itself.
+	var st struct {
+		ShowContainer bool             `json:"showContainer"`
+		Images        []map[string]any `json:"images"`
+	}
+	if err := json.Unmarshal([]byte(body), &st); err != nil {
+		t.Fatal(err)
+	}
+	if !st.ShowContainer {
+		t.Error("the state doesn't say to show container names")
+	}
+	want := []map[string]any{
+		{
+			"id": 0.0, "file": "compose.yaml", "service": "app", "container": "my-app",
+			"image": "team/app", "current": "1.2.0", "selected": "1.2.1", "status": "done",
+			"updates": map[string]any{"patch": "1.2.1", "major": "2.0.0"},
+			"envVar":  "APP_VERSION", "envFile": ".env",
+		},
+		{
+			"id": 1.0, "file": "compose.yaml", "service": "web",
+			"image": "nginx", "current": "1.25.0", "selected": "", "status": "done",
+			"updates": map[string]any{},
+		},
+	}
+	if !reflect.DeepEqual(st.Images, want) {
+		t.Errorf("got images\n%v\nwant\n%v", st.Images, want)
+	}
+}
+
+func TestSaveUpdatesEnvFiles(t *testing.T) {
+	dir := t.TempDir()
+	composeFile := "services:\n  app:\n    image: team/app:${APP_VERSION}\n  worker:\n    image: team/app:${APP_VERSION}\n"
+	composePath, envPath := filepath.Join(dir, "compose.yaml"), filepath.Join(dir, ".env")
+	if err := os.WriteFile(composePath, []byte(composeFile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(envPath, []byte("APP_VERSION=1.2.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	images, err := compose.NewScanner(nil).Scan(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checker := &fakeChecker{results: map[string]registry.UpdateCandidates{
+		"team/app:1.2.0": {Patch: "1.2.1", Minor: "1.3.0"},
+		"team/app:1.3.0": {},
+	}}
+	s, ts := newServer(t, defaultConfig, dir, images, checker)
+
+	// app and worker share the variable, so they can't get different versions.
+	if code, body := do(t, ts, http.MethodPut, "/api/images/0", `{"selected":"1.3.0"}`); code != http.StatusNoContent {
+		t.Fatalf("selecting: got %d %s", code, body)
+	}
+	if code, body := do(t, ts, http.MethodPost, "/api/save", ""); code != http.StatusInternalServerError || !strings.Contains(body, "they share APP_VERSION") {
+		t.Errorf("saving different versions: got %d %s, want 500 with the shared variable", code, body)
+	}
+	if st := s.snapshot(); st.Images[0].Selected != "1.3.0" || st.Images[1].Selected != "1.2.1" {
+		t.Errorf("a failed save changed the selection to %q and %q", st.Images[0].Selected, st.Images[1].Selected)
+	}
+
+	if code, body := do(t, ts, http.MethodPut, "/api/images/1", `{"selected":"1.3.0"}`); code != http.StatusNoContent {
+		t.Fatalf("selecting: got %d %s", code, body)
+	}
+	if code, body := do(t, ts, http.MethodPost, "/api/save", ""); code != http.StatusOK || body != `{"saved":2}` {
+		t.Errorf("saving: got %d %s, want 200 {\"saved\":2}", code, body)
+	}
+	for path, want := range map[string]string{composePath: composeFile, envPath: "APP_VERSION=1.3.0\n"} {
+		if data, err := os.ReadFile(path); err != nil || string(data) != want {
+			t.Errorf("%s is\n%s(error %v), want\n%s", filepath.Base(path), data, err, want)
+		}
+	}
+	waitIdle(t, s)
+}
+
+func TestRejectsBadRequests(t *testing.T) {
+	checker := &fakeChecker{results: map[string]registry.UpdateCandidates{"nginx:1.25.0": {Patch: "1.25.5"}}}
+	images := []compose.ContainerImage{{ServiceName: "web", ImageName: "nginx", CurrentVersion: "1.25.0"}}
+	s, ts := newServer(t, defaultConfig, "/", images, checker)
+
+	for _, tc := range []struct {
+		name, method, path, body string
+		want                     int
+	}{
+		// Following a link must not change anything.
+		{"saving with GET", http.MethodGet, "/api/save", "", http.StatusNotFound},
+		{"refreshing with GET", http.MethodGet, "/api/check", "", http.StatusNotFound},
+		{"unknown page", http.MethodGet, "/missing", "", http.StatusNotFound},
+		{"negative id", http.MethodPut, "/api/images/-1", `{"selected":""}`, http.StatusNotFound},
+		{"empty body", http.MethodPut, "/api/images/0", "", http.StatusBadRequest},
+		{"huge body", http.MethodPut, "/api/images/0", `{"selected":"` + strings.Repeat("1", 5000) + `"}`, http.StatusBadRequest},
+	} {
+		if code, body := do(t, ts, tc.method, tc.path, tc.body); code != tc.want {
+			t.Errorf("%s: got %d %s, want %d", tc.name, code, body, tc.want)
+		}
+	}
+	if got := s.snapshot().Images[0].Selected; got != "1.25.5" {
+		t.Errorf("got selection %q after bad requests, want 1.25.5 as before", got)
+	}
+	if calls := checker.Calls(); len(calls) != 1 {
+		t.Errorf("got lookups %q, want only the first check", calls)
+	}
+}
+
+func TestListenAndServeFailsWhenTheAddressIsTaken(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	checker := &fakeChecker{}
+	images := []compose.ContainerImage{{ServiceName: "web", ImageName: "nginx", CurrentVersion: "1.25.0"}}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err = NewServer(defaultConfig, Options{Root: "/", Images: images, Checker: checker}).ListenAndServe(ctx, ln.Addr().String())
+	if err == nil || !strings.Contains(err.Error(), ln.Addr().String()) {
+		t.Errorf("got error %v, want one that names %s", err, ln.Addr())
+	}
+	if calls := checker.Calls(); len(calls) != 0 {
+		t.Errorf("looked up %q without serving the UI", calls)
 	}
 }
