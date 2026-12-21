@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
+	"github.com/duxet/dcum/internal/changelog"
 	"github.com/duxet/dcum/internal/compose"
 )
 
@@ -64,10 +65,19 @@ type Request struct {
 	Service string
 	File    string // the compose file that defines the service
 	Labels  map[string]string
+	// Changelog is the link to the changelog of the new version that the
+	// labels give, the one that c opens in the terminal UI, if any.
+	Changelog string
 }
 
 // RequestFor returns the request to check the selected update of img.
 func RequestFor(img compose.ContainerImage) Request {
+	// Without a link, or with one that can't be used, release notes are
+	// looked up from the image. Opening the changelog says what's wrong.
+	link, err := changelog.URL(img)
+	if err != nil {
+		link = ""
+	}
 	return Request{
 		Image:   img.ImageName,
 		From:    img.CurrentVersion,
@@ -75,6 +85,8 @@ func RequestFor(img compose.ContainerImage) Request {
 		Service: img.ServiceName,
 		File:    img.FilePath,
 		Labels:  img.Labels,
+
+		Changelog: link,
 	}
 }
 
@@ -189,11 +201,11 @@ func (a *Analyzer) Check(ctx context.Context, req Request) (Report, error) {
 
 // cacheVersion is part of every cache key. Change it when the prompt or the
 // report changes, so that older reports aren't used.
-const cacheVersion = "2"
+const cacheVersion = "3"
 
 func (a *Analyzer) cacheKey(req Request, setup string) string {
 	h := sha256.New()
-	for _, s := range []string{cacheVersion, a.model.id(), req.Image, req.From, req.To, req.Labels[ChangelogLabel], req.Labels["wud.tag.transform"], setup} {
+	for _, s := range []string{cacheVersion, a.model.id(), req.Image, req.From, req.To, req.Changelog, req.Labels["wud.tag.transform"], setup} {
 		h.Write([]byte(s))
 		h.Write([]byte{0})
 	}
@@ -315,13 +327,16 @@ func prompt(req Request, setup string, notes Notes) string {
 			}
 		}
 	case notes.Source != "":
-		fmt.Fprintf(&b, "No release notes were found for these versions. The project's source or changelog is %s.", notes.Source)
+		fmt.Fprintf(&b, "No release notes were found for these versions. The project's source is %s.", notes.Source)
 		if notes.Problem != "" {
 			fmt.Fprintf(&b, " Its GitHub releases couldn't be fetched: %s.", notes.Problem)
 		}
 		b.WriteString("\n")
 	default:
 		b.WriteString("No release notes were found, and the image doesn't say where its source is.\n")
+	}
+	if notes.Changelog != "" {
+		fmt.Fprintf(&b, "\nThe changelog link of the service, for the new version, is %s.\n", notes.Changelog)
 	}
 	return b.String()
 }

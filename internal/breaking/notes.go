@@ -16,14 +16,9 @@ import (
 	"github.com/duxet/dcum/internal/registry"
 )
 
-// ChangelogLabel names where the release notes of a service's image are,
-// like https://github.com/traefik/traefik or a changelog page. Without it,
-// dcum uses the source label of the image, if it has one.
-const ChangelogLabel = "dcum.changelog"
-
-// Limits on how much of the release notes is sent to Claude. Releases past
-// maxNotesLength are listed by name and link, so that Claude can read them
-// itself if it needs to.
+// Limits on how much of the release notes is sent to the model. Releases
+// past maxNotesLength are listed by name and link, so that the model can
+// read them itself if it needs to.
 const (
 	maxReleaseLength = 20_000
 	maxNotesLength   = 300_000
@@ -48,8 +43,11 @@ type Release struct {
 
 // Notes are the release notes found for an update.
 type Notes struct {
-	// Source is where the release notes are, or the repository the image is
-	// built from, if known.
+	// Changelog is the link to the changelog that the service's labels
+	// give, if any.
+	Changelog string
+	// Source is the project's repository, from Changelog if that's on
+	// GitHub, or else from the source label of the image, if it has one.
 	Source string
 	// Releases are the GitHub releases after the current version, up to and
 	// including the new one, oldest first.
@@ -63,20 +61,23 @@ type Notes struct {
 }
 
 // FindNotes looks up the release notes between the versions of req: in the
-// GitHub releases of the repository that the ChangelogLabel or the source
-// label of the image names. When there are none, Notes has only the Source,
-// if any, so that Claude can look for them.
+// GitHub releases of the repository that the service's changelog link or the
+// source label of the image names. When there are none, Notes has only the
+// Changelog and the Source, if any, so that the model can look for them.
 func FindNotes(ctx context.Context, req Request) Notes {
-	var notes Notes
-	notes.Source = strings.TrimSpace(req.Labels[ChangelogLabel])
-	if notes.Source == "" {
+	notes := Notes{Changelog: req.Changelog}
+	owner, repo, ok := githubRepo(req.Changelog)
+	if ok {
+		notes.Source = "https://github.com/" + owner + "/" + repo
+	} else {
+		// A changelog elsewhere, like a page of the project's website,
+		// doesn't say where the releases are, but the image may.
 		if labels, err := imageLabels(req.Image, req.To); err == nil {
 			notes.Source = strings.TrimSpace(labels[registry.SourceLabel])
 		}
-	}
-	owner, repo, ok := githubRepo(notes.Source)
-	if !ok {
-		return notes
+		if owner, repo, ok = githubRepo(notes.Source); !ok {
+			return notes
+		}
 	}
 	releases, err := fetchReleases(ctx, owner, repo)
 	if err != nil {

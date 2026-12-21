@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/anthropics/anthropic-sdk-go/v2/option"
+	"github.com/duxet/dcum/internal/compose"
 )
 
 // event is a server-sent event of a streamed message.
@@ -242,7 +243,7 @@ func TestCheckErrors(t *testing.T) {
 
 func TestPromptWithoutNotes(t *testing.T) {
 	p := prompt(testRequest, "proxy: {}\n", Notes{Source: "https://github.com/traefik/traefik", Problem: "GitHub answered 403 Forbidden"})
-	if !strings.Contains(p, "The project's source or changelog is https://github.com/traefik/traefik.") || !strings.Contains(p, "403 Forbidden") {
+	if !strings.Contains(p, "The project's source is https://github.com/traefik/traefik.") || !strings.Contains(p, "403 Forbidden") {
 		t.Errorf("expected the source and the problem in the prompt:\n%s", p)
 	}
 	p = prompt(testRequest, "proxy: {}\n", Notes{})
@@ -302,5 +303,39 @@ func TestNewAnalyzer(t *testing.T) {
 	}
 	if _, ok := a.model.(*claude); !ok {
 		t.Errorf("expected Claude by default, got %#v", a.model)
+	}
+}
+
+func TestPromptHasTheChangelogLink(t *testing.T) {
+	want := "The changelog link of the service, for the new version, is https://traefik.io/changes/3."
+	for name, notes := range map[string]Notes{
+		"with releases": {Changelog: "https://traefik.io/changes/3", Source: "https://github.com/traefik/traefik", Releases: []Release{{Tag: "v3.0.0"}}},
+		"alone":         {Changelog: "https://traefik.io/changes/3"},
+	} {
+		if p := prompt(testRequest, "proxy: {}\n", notes); !strings.Contains(p, want) {
+			t.Errorf("%s: expected the changelog link in the prompt:\n%s", name, p)
+		}
+	}
+	if p := prompt(testRequest, "proxy: {}\n", Notes{}); strings.Contains(p, "changelog link") {
+		t.Errorf("expected no changelog link without one:\n%s", p)
+	}
+}
+
+func TestRequestForLinksTheChangelogOfTheNewVersion(t *testing.T) {
+	const releases = "https://github.com/immich-app/immich/releases/tag/v${major}.${minor}.${patch}"
+	for name, tc := range map[string]struct {
+		labels map[string]string
+		want   string
+	}{
+		"changelog":   {map[string]string{"wud.link.changelog": releases}, "https://github.com/immich-app/immich/releases/tag/v1.120.0"},
+		"template":    {map[string]string{"wud.link.template": releases}, "https://github.com/immich-app/immich/releases/tag/v1.120.0"},
+		"no label":    {nil, ""},
+		"not a page":  {map[string]string{"wud.link.changelog": "file:///etc/passwd"}, ""},
+		"wrong usage": {map[string]string{"wud.link.changelog": "https://example.com/${version}"}, ""},
+	} {
+		img := compose.ContainerImage{ServiceName: "immich", CurrentVersion: "v1.110.0", NewVersion: "v1.120.0", Labels: tc.labels}
+		if got := RequestFor(img).Changelog; got != tc.want {
+			t.Errorf("%s: got changelog %q, want %q", name, got, tc.want)
+		}
 	}
 }

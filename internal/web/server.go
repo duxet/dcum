@@ -494,6 +494,9 @@ func (s *Server) handleCheck(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.rescan != nil {
 		s.setImages(images, skipped)
+		if s.breaking != nil {
+			s.breaking.Reset()
+		}
 	}
 	for i := range s.images {
 		s.resetCheck(i)

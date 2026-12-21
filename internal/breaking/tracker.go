@@ -158,3 +158,21 @@ func (t *Tracker) Forget(img compose.ContainerImage) {
 		delete(t.results, key)
 	}
 }
+
+// Reset drops the results of the checks that ended, and the checks that
+// Schedule waits to start. Call it when the compose files were read again:
+// a service's definition may have changed, and checking one that didn't is
+// free, because its report is cached. Checks that are running go on.
+func (t *Tracker) Reset() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for key, r := range t.results {
+		if r.Status != StatusChecking {
+			delete(t.results, key)
+		}
+	}
+	for service, timer := range t.pending {
+		timer.Stop()
+		delete(t.pending, service)
+	}
+}

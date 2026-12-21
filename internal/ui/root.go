@@ -413,6 +413,9 @@ func (r *Root) scanned(checker *registry.Checker, images []compose.ContainerImag
 		r.images = images
 		r.checkStatus = make(map[int]CheckState)
 		r.checkErrors = make(map[int]string)
+		if r.breaking != nil {
+			r.breaking.Reset()
+		}
 		r.refreshTable()
 		r.showSkipped(skipped)
 	}

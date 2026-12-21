@@ -116,3 +116,34 @@ func TestTrackerSchedule(t *testing.T) {
 		t.Errorf("expected no more checks, got %q", checker.checked)
 	}
 }
+
+func TestTrackerReset(t *testing.T) {
+	checker := &countingChecker{release: make(chan struct{}, 10)}
+	changes := make(chan struct{}, 10)
+	tr := NewTracker(checker, func() { changes <- struct{}{} })
+	done := compose.ContainerImage{FilePath: "/srv/compose.yaml", ServiceName: "db", CurrentVersion: "1.0", NewVersion: "2.0"}
+	running, scheduled := done, done
+	running.ServiceName, scheduled.ServiceName = "web", "cache"
+
+	tr.Start(done)
+	checker.release <- struct{}{}
+	waitFor(t, tr, changes, done)
+	tr.Start(running)
+	tr.Schedule(scheduled, 50*time.Millisecond)
+
+	tr.Reset()
+	if got := tr.Result(done).Status; got != StatusNotChecked {
+		t.Errorf("expected the finished check to be dropped, got status %d", got)
+	}
+	if got := tr.Result(running).Status; got != StatusChecking {
+		t.Errorf("expected the running check to go on, got status %d", got)
+	}
+	time.Sleep(150 * time.Millisecond)
+	if got := tr.Result(scheduled).Status; got != StatusNotChecked {
+		t.Errorf("expected the scheduled check to be canceled, got status %d", got)
+	}
+	checker.release <- struct{}{}
+	if r := waitFor(t, tr, changes, running); r.Status != StatusDone {
+		t.Errorf("expected the running check to end, got %+v", r)
+	}
+}

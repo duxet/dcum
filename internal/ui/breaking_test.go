@@ -170,3 +170,27 @@ func TestHandleKeyOpensTheChangelog(t *testing.T) {
 		t.Error("c didn't open the changelog")
 	}
 }
+
+func TestBreakingChecksAgainAfterRefresh(t *testing.T) {
+	image, checker := testRegistry(t, "1.0.0", "1.0.1")
+	cfg := &config.Config{AutoSelectMax: "major"}
+	cfg.BreakingChanges.Mode = config.BreakingChangesManual
+	r := NewRoot(cfg)
+	r.EnableBreakingChecks(&fakeBreaking{})
+	r.rescan = func() ([]compose.ContainerImage, []error, error) {
+		return []compose.ContainerImage{{ServiceName: "web", ImageName: image, CurrentVersion: "1.0.0", FilePath: "/srv/compose.yaml"}}, nil, nil
+	}
+	r.images, _, _ = r.rescan()
+	runApp(t, r)
+	onUI(r, func() { r.startCheck(checker, false) })
+	waitForCheck(t, r)
+	pressB(r, 1)
+	shownWhen(t, r, "✗ breaking (1)")
+
+	// The definition may have changed, so the old report isn't shown.
+	onUI(r, func() { r.refresh(checker) })
+	waitForCheck(t, r)
+	if shown := shownWhen(t, r, "b to check"); strings.Contains(shown, "✗ breaking") {
+		t.Errorf("the screen still shows the old report:\n%s", shown)
+	}
+}

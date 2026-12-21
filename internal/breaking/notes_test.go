@@ -134,18 +134,35 @@ func TestFindNotesFromSourceLabel(t *testing.T) {
 	}
 }
 
-func TestFindNotesFromChangelogLabel(t *testing.T) {
-	looked := fakeLabels(t, nil, errors.New("not looked up"))
+func TestFindNotesFromChangelogOnGitHub(t *testing.T) {
+	fakeGitHub(t, "immich-app/immich", []githubRelease{{TagName: "v1.120.0", Body: "Renamed a variable."}})
+	looked := fakeLabels(t, map[string]string{registry.SourceLabel: "https://github.com/other/packaging"}, nil)
 
-	notes := FindNotes(context.Background(), Request{
-		Image: "postgres", From: "16.4", To: "17.2",
-		Labels: map[string]string{ChangelogLabel: " https://www.postgresql.org/docs/release/ "},
-	})
-	if notes.Source != "https://www.postgresql.org/docs/release/" || len(notes.Releases) != 0 || notes.Problem != "" {
-		t.Errorf("expected only the changelog page as the source, got %+v", notes)
+	link := "https://github.com/immich-app/immich/releases/tag/v1.120.0"
+	notes := FindNotes(context.Background(), Request{Image: "immich", From: "v1.110.0", To: "v1.120.0", Changelog: link})
+	if notes.Changelog != link || notes.Source != "https://github.com/immich-app/immich" || len(notes.Releases) != 1 {
+		t.Errorf("expected the releases of the changelog's repository, got %+v", notes)
 	}
 	if len(*looked) != 0 {
-		t.Errorf("expected the label to be used without looking up the image, got %q", *looked)
+		t.Errorf("expected the link to be used without looking up the image, got %q", *looked)
+	}
+}
+
+func TestFindNotesFromChangelogElsewhere(t *testing.T) {
+	// A page elsewhere doesn't hide the releases that the image leads to.
+	fakeGitHub(t, "traefik/traefik", []githubRelease{{TagName: "v3.0.0", Body: "Removed the v2 syntax."}})
+	fakeLabels(t, map[string]string{registry.SourceLabel: "https://github.com/traefik/traefik"}, nil)
+	link := "https://doc.traefik.io/traefik/migrate/v3/"
+	notes := FindNotes(context.Background(), Request{Image: "traefik", From: "v2.11.0", To: "v3.0.0", Changelog: link})
+	if notes.Changelog != link || notes.Source != "https://github.com/traefik/traefik" || len(notes.Releases) != 1 {
+		t.Errorf("expected the link and the releases, got %+v", notes)
+	}
+
+	fakeLabels(t, nil, errors.New("no such image"))
+	link = "https://www.postgresql.org/docs/release/"
+	notes = FindNotes(context.Background(), Request{Image: "postgres", From: "16.4", To: "17.2", Changelog: link})
+	if notes.Changelog != link || notes.Source != "" || len(notes.Releases) != 0 || notes.Problem != "" {
+		t.Errorf("expected only the link, got %+v", notes)
 	}
 }
 
@@ -158,7 +175,7 @@ func TestFindNotesLimitsLength(t *testing.T) {
 	fakeGitHub(t, "o/r", releases)
 	fakeLabels(t, nil, nil)
 
-	notes := FindNotes(context.Background(), Request{Image: "o/r", From: "v1.0.0", To: "v1.250.0", Labels: map[string]string{ChangelogLabel: "https://github.com/o/r"}})
+	notes := FindNotes(context.Background(), Request{Image: "o/r", From: "v1.0.0", To: "v1.250.0", Changelog: "https://github.com/o/r"})
 	if len(notes.Releases)+len(notes.Omitted) != 250 {
 		t.Fatalf("expected all 250 releases from 3 pages, got %d and %d omitted", len(notes.Releases), len(notes.Omitted))
 	}

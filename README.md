@@ -111,16 +111,16 @@ breaking_changes:
 
 Give the key of a provider other than OpenAI in `DCUM_BREAKING_CHANGES_API_KEY` (or `api_key` in the configuration file); `OPENAI_API_KEY` is only sent to OpenAI. Local servers need no key.
 
-The model has to support tool calling. These models can't search the web, so dcum reads pages for them: the `dcum.changelog` link, the links in the release notes, and the links on pages they read, but no other URL, and nothing on a private network. For an image whose release notes aren't on GitHub, set `dcum.changelog` to the page that has them. Small local models miss more than large ones.
+The model has to support tool calling. These models can't search the web, so dcum reads pages for them: the service's [changelog link](#changelog-links), the links in the release notes, and the links on pages they read, but no other URL, and nothing on a private network. For an image whose release notes aren't on GitHub, set `wud.link.changelog` to the page that has them. Small local models miss more than large ones.
 
 ### Where the release notes come from
 
 dcum looks for the image's GitHub repository, in this order:
 
-1. The `dcum.changelog` label on the service, like `dcum.changelog=https://github.com/traefik/traefik`.
+1. The service's `wud.link.changelog` label, or else its `wud.link.template` label, if it links to GitHub. It's the same link that `c` opens in the terminal UI; see [Changelog links](#changelog-links).
 2. The `org.opencontainers.image.source` label of the image, which many images have.
 
-From a GitHub repository, dcum reads the releases between the two versions and sends them to the model. Otherwise, or when the repository has none, the model looks for the release notes itself, starting from the `dcum.changelog` link if you set one to another page. GitHub allows 60 requests an hour without signing in: set `GITHUB_TOKEN` to a [token](https://github.com/settings/tokens) (with no scopes, for public repositories) to allow more.
+From a GitHub repository, dcum reads the releases between the two versions and sends them to the model. Otherwise, or when the repository has none, the model looks for the release notes itself. It also gets the changelog link, filled in for the new version, so a link to a page elsewhere, like the project's website, adds to the GitHub releases. GitHub allows 60 requests an hour without signing in: set `GITHUB_TOKEN` to a [token](https://github.com/settings/tokens) (with no scopes, for public repositories) to allow more.
 
 ### What is sent to the model
 
@@ -210,9 +210,8 @@ Update checks can be tuned per service with labels in your compose files:
 | `wud.tag.exclude` | Tags matching this regex are ignored. |
 | `wud.tag.transform` | `pattern => replacement` applied to tags before comparing versions. |
 | `dcum.autoselect.max` | Highest update level selected automatically: `patch`, `minor` or `major`. Overrides `autoselect_max` from the configuration file. |
-| `wud.link.changelog` | Address of the changelog that `c` opens in the terminal UI. See [Changelog links](#changelog-links). |
+| `wud.link.changelog` | Address of the changelog that `c` opens in the terminal UI, and that [breaking-change checks](#breaking-changes) read. See [Changelog links](#changelog-links). |
 | `wud.link.template` | Used like `wud.link.changelog` by services without that label. |
-| `dcum.changelog` | Where the image's release notes are, like `https://github.com/traefik/traefik`, for [breaking-change checks](#breaking-changes). |
 
 The `wud.*` labels follow the [What's Up Docker](https://getwud.github.io/wud/) format.
 
@@ -234,7 +233,7 @@ Higher updates are still listed: when none is selected, the New v column shows `
 
 ### Changelog links
 
-`c` in the terminal UI opens the address in the service's `wud.link.changelog` label, or else its `wud.link.template` label. dcum fills in these variables from the version selected for the service, or its current version if none is:
+`c` in the terminal UI opens the address in the service's `wud.link.changelog` label, or else its `wud.link.template` label. [Breaking-change checks](#breaking-changes) read it too. dcum fills in these variables from the version selected for the service, or its current version if none is:
 
 | Variable | Value for `v1.2.3-rc1` |
 |---|---|
@@ -253,7 +252,7 @@ services:
       - 'wud.link.changelog=https://github.com/immich-app/immich/releases/tag/v$${major}.$${minor}.$${patch}'
 ```
 
-dcum only opens `http` and `https` addresses.
+dcum only uses `http` and `https` addresses.
 
 ## Building
 

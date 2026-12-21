@@ -164,3 +164,24 @@ func TestBreakingDisabled(t *testing.T) {
 		t.Errorf("got %d %s, want 404 that says how to turn checks on", code, body)
 	}
 }
+
+func TestBreakingChecksAgainAfterRefresh(t *testing.T) {
+	fb := &fakeBreaking{}
+	s, ts := newBreakingServer(t, config.BreakingChangesManual, fb)
+	s.rescan = func() ([]compose.ContainerImage, []error, error) {
+		return []compose.ContainerImage{{ServiceName: "web", ImageName: "nginx", CurrentVersion: "1.25.0", FilePath: "/srv/compose.yaml",
+			Labels: map[string]string{"wud.link.changelog": "https://nginx.org/en/CHANGES"}}}, nil, nil
+	}
+	do(t, ts, http.MethodPost, "/api/images/0/breaking", "")
+	waitForBreaking(t, s, "web", "done")
+
+	// The definition may have changed, so the old report isn't shown.
+	do(t, ts, http.MethodPost, "/api/check", "")
+	waitIdle(t, s)
+	waitForBreaking(t, s, "web", "not-checked")
+	do(t, ts, http.MethodPost, "/api/images/0/breaking", "")
+	waitForBreaking(t, s, "web", "done")
+	if got := fb.Checked(); len(got) != 2 {
+		t.Errorf("got checks %q, want web checked again", got)
+	}
+}

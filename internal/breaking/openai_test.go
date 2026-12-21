@@ -143,7 +143,7 @@ func TestOpenAIReadsLinkedPagesAndReports(t *testing.T) {
 		reply("", call("call_4", "report", report)),
 	}}
 	a := newOpenAIAnalyzer(t, fake, "test-key")
-	a.findNotes = func(context.Context, Request) Notes { return Notes{Source: pages.URL + "/changelog"} }
+	a.findNotes = func(context.Context, Request) Notes { return Notes{Changelog: pages.URL + "/changelog"} }
 
 	got, err := a.Check(context.Background(), testRequest)
 	if err != nil {
@@ -180,7 +180,7 @@ func TestOpenAIReadsLinkedPagesAndReports(t *testing.T) {
 	if system := fmt.Sprint(messages[0]); !strings.Contains(system, "fetch_page") || strings.Contains(system, "web search and web fetch") {
 		t.Errorf("expected the instructions for fetch_page, got %s", system)
 	}
-	if user := fmt.Sprint(messages[1]); !strings.Contains(user, "The project's source or changelog is "+pages.URL+"/changelog.") {
+	if user := fmt.Sprint(messages[1]); !strings.Contains(user, "The changelog link of the service, for the new version, is "+pages.URL+"/changelog.") {
 		t.Errorf("expected the changelog link in the prompt, got %s", user)
 	}
 
