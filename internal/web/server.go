@@ -151,8 +151,10 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	if isLoopback(ln.Addr()) {
 		handler = localhostOnly(handler)
 	}
+	unused := unusedConns{conns: make(map[net.Conn]struct{})}
 	srv := &http.Server{
 		Handler:           handler,
+		ConnState:         unused.track,
 		ReadHeaderTimeout: 10 * time.Second,
 		// Request contexts end with ctx, which closes the event streams so
 		// that Shutdown doesn't wait for them.
@@ -165,9 +167,43 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		return err
 	case <-ctx.Done():
 	}
+	unused.close()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	return srv.Shutdown(shutdownCtx)
+}
+
+// unusedConns keeps the connections that haven't sent a request yet, such as
+// those that browsers open in advance. http.Server.Shutdown waits for them as
+// if a request was running, so close them when stopping.
+type unusedConns struct {
+	mu     sync.Mutex
+	conns  map[net.Conn]struct{}
+	closed bool
+}
+
+// track is the ConnState hook of the server.
+func (u *unusedConns) track(conn net.Conn, state http.ConnState) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	switch {
+	case state != http.StateNew:
+		delete(u.conns, conn)
+	case u.closed:
+		conn.Close() // accepted while stopping
+	default:
+		u.conns[conn] = struct{}{}
+	}
+}
+
+// close closes the unused connections, and those that are accepted later.
+func (u *unusedConns) close() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.closed = true
+	for conn := range u.conns {
+		conn.Close()
+	}
 }
 
 // Handler returns the handler for the UI and its API.

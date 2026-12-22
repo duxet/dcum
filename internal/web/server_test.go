@@ -449,6 +449,111 @@ func TestServeAcceptsOnlyLocalhostAndStops(t *testing.T) {
 	}
 }
 
+// serve runs s on a free port until the returned function is called, which
+// returns once new connections are refused. The channel gets what Serve
+// returns.
+func serve(t *testing.T, s *Server) (addr string, stop func(), served <-chan error) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr = ln.Addr().String()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	returned := make(chan error, 1)
+	go func() { returned <- s.Serve(ctx, ln) }()
+	stop = func() {
+		t.Helper()
+		cancel()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			conn, err := net.Dial("tcp", addr)
+			if err != nil {
+				return
+			}
+			conn.Close()
+			if time.Now().After(deadline) {
+				t.Fatal("the server still accepts connections after the context was canceled")
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	return addr, stop, returned
+}
+
+func TestServeStopsWithUnusedConnections(t *testing.T) {
+	addr, stop, served := serve(t, NewServer(defaultConfig, Options{Root: "/", Checker: &fakeChecker{}}))
+
+	// Browsers open connections before they need them. One never sends
+	// anything, and one hasn't sent all of its request yet.
+	for _, sent := range []string{"", "GET /api/state HTTP/1.1\r\nHost: localhost\r\n"} {
+		conn, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if _, err := io.WriteString(conn, sent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Connections are accepted in order, so once this is answered, the
+	// server has the others.
+	resp, err := http.Get("http://" + addr + "/api/state")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+
+	stop()
+	select {
+	case err := <-served:
+		if err != nil {
+			t.Errorf("Serve returned %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Serve waits for connections without a request")
+	}
+}
+
+func TestServeAnswersRunningRequestsWhenStopping(t *testing.T) {
+	started, gate := make(chan struct{}), make(chan struct{})
+	addr, stop, served := serve(t, NewServer(defaultConfig, Options{
+		Root:    "/",
+		Checker: &fakeChecker{},
+		Rescan: func() ([]compose.ContainerImage, []error, error) {
+			close(started)
+			<-gate
+			return nil, nil, nil
+		},
+	}))
+	answered := make(chan string, 1)
+	go func() {
+		resp, err := http.Post("http://"+addr+"/api/check", "", nil)
+		if err != nil {
+			answered <- err.Error()
+			return
+		}
+		resp.Body.Close()
+		answered <- resp.Status
+	}()
+	<-started
+
+	stop()
+	select {
+	case err := <-served:
+		t.Errorf("Serve returned %v during a request", err)
+	default:
+	}
+	close(gate)
+	if got, want := <-answered, "202 Accepted"; got != want {
+		t.Errorf("the running request got %q, want %q", got, want)
+	}
+	if err := <-served; err != nil {
+		t.Errorf("Serve returned %v", err)
+	}
+}
+
 func TestDisplayURL(t *testing.T) {
 	for addr, want := range map[string]string{
 		"127.0.0.1:8080": "http://127.0.0.1:8080/",
