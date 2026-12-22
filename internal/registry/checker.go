@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,7 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -26,7 +27,7 @@ const lookupTimeout = 30 * time.Second
 
 // cacheVersion is part of every cache key. Change it when the way candidates
 // are chosen changes, so that results cached by older versions aren't used.
-const cacheVersion = "3"
+const cacheVersion = "4"
 
 // Checker checks for updates in container registries.
 type Checker struct {
@@ -168,6 +169,8 @@ func ApplyTransform(tag string, transformExpr string) string {
 var (
 	versionTag = regexp.MustCompile(`^(\D*)(\d+(?:\.\d+)*)(.*)$`)
 	digitRun   = regexp.MustCompile(`\d+`)
+	// numberOrChar splits a pre-release identifier: ls99 into l, s and 99.
+	numberOrChar = regexp.MustCompile(`\d+|\D`)
 	// preRelease matches a masked tag suffix like -rc#, -beta.# or -alpha.
 	preRelease = regexp.MustCompile(`(?i)^[-.]?(alpha|beta|rc|pre|preview)[-.]?#?$`)
 )
@@ -205,6 +208,42 @@ func sameNumbers(a, b *semver.Version, n int) bool {
 	return (n < 1 || a.Major() == b.Major()) &&
 		(n < 2 || a.Minor() == b.Minor()) &&
 		(n < 3 || a.Patch() == b.Patch())
+}
+
+// compareVersions compares versions like semver does, except that numbers
+// within a pre-release identifier count as numbers, not as text. That's what
+// semver takes tag suffixes for, so that 4.0.1-ls100 is newer than
+// 4.0.1-ls99, and 1.0.0-rc10 newer than 1.0.0-rc9.
+func compareVersions(a, b *semver.Version) int {
+	if !sameNumbers(a, b, 3) || a.Prerelease() == "" || b.Prerelease() == "" {
+		return a.Compare(b)
+	}
+	return slices.CompareFunc(strings.Split(a.Prerelease(), "."), strings.Split(b.Prerelease(), "."), compareIdentifiers)
+}
+
+// compareIdentifiers compares two of the dot-separated identifiers of
+// pre-releases, such as ls99 and ls100.
+func compareIdentifiers(a, b string) int {
+	// As in semver, those that are just a number come first.
+	if aNumber, bNumber := isNumber(a), isNumber(b); aNumber != bNumber {
+		if aNumber {
+			return -1
+		}
+		return 1
+	}
+	return slices.CompareFunc(numberOrChar.FindAllString(a, -1), numberOrChar.FindAllString(b, -1), func(x, y string) int {
+		if isNumber(x) && isNumber(y) {
+			// Compared as text, since they can be too long for an int.
+			x, y = strings.TrimLeft(x, "0"), strings.TrimLeft(y, "0")
+			return cmp.Or(cmp.Compare(len(x), len(y)), strings.Compare(x, y))
+		}
+		return strings.Compare(x, y)
+	})
+}
+
+// isNumber reports whether s, which isn't empty, has only digits.
+func isNumber(s string) bool {
+	return strings.Trim(s, "0123456789") == ""
 }
 
 // keepPrecision returns the tag to suggest for best, the newest version at
@@ -344,15 +383,15 @@ func (c *Checker) GetUpdateCandidates(imageName, currentVersion string, includeR
 			})
 		}
 
-		sort.Slice(parsedVersions, func(i, j int) bool {
-			return parsedVersions[i].Parsed.LessThan(parsedVersions[j].Parsed)
+		slices.SortStableFunc(parsedVersions, func(a, b versionMapping) int {
+			return compareVersions(a.Parsed, b.Parsed)
 		})
 
 		var bestPatch, bestMinor, bestMajor versionMapping
 		hasPatch, hasMinor, hasMajor := false, false, false
 
 		for _, v := range parsedVersions {
-			if v.Parsed.LessThan(currentV) || v.Parsed.Equal(currentV) {
+			if compareVersions(v.Parsed, currentV) <= 0 {
 				continue
 			}
 

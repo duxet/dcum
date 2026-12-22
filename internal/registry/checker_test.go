@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/google/go-containerregistry/pkg/name"
 )
 
@@ -193,6 +195,44 @@ func TestSameVariant(t *testing.T) {
 	}
 }
 
+func TestCompareVersions(t *testing.T) {
+	// From oldest to newest.
+	versions := []string{
+		"1.0.0-9",
+		"1.0.0-10",
+		"1.0.0-alpha",
+		"1.0.0-alpha.9",
+		"1.0.0-alpha.10",
+		"1.0.0-alpha.beta",
+		"1.0.0-alpha1",
+		"1.0.0-ls9",
+		"1.0.0-ls99",
+		"1.0.0-ls100",
+		"1.0.0-ls20241231235959000000001",
+		"1.0.0-ls20241231235959000000002",
+		"1.0.0-rc1-ls9",
+		"1.0.0-rc1-ls10",
+		"1.0.0-rc2",
+		"1.0.0-rc10",
+		"1.0.0",
+		"1.0.1-ls1",
+		"1.0.10",
+		"1.2.0",
+		"2.0.0-rc1",
+	}
+	for i, a := range versions {
+		for j, b := range versions {
+			if got, want := compareVersions(semver.MustParse(a), semver.MustParse(b)), cmp.Compare(i, j); got != want {
+				t.Errorf("compareVersions(%s, %s) = %d, want %d", a, b, got, want)
+			}
+		}
+	}
+	// Leading zeros don't make a tag newer.
+	if got := compareVersions(semver.MustParse("1.0.0-rc01"), semver.MustParse("1.0.0-rc1")); got != 0 {
+		t.Errorf("compareVersions(1.0.0-rc01, 1.0.0-rc1) = %d, want 0", got)
+	}
+}
+
 func TestPrecision(t *testing.T) {
 	for tag, want := range map[string]int{
 		"16":           1,
@@ -262,6 +302,34 @@ func TestGetUpdateCandidatesKeepsVariant(t *testing.T) {
 		}
 		if got != tc.want {
 			t.Errorf("%s: got %+v, want %+v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestGetUpdateCandidatesComparesNumbersInSuffixes(t *testing.T) {
+	for _, tc := range []struct {
+		current string
+		tags    []string
+		want    UpdateCandidates
+	}{
+		{"4.0.1-ls99", []string{"4.0.1-ls98", "4.0.1-ls99", "4.0.1-ls100", "4.0.1-ls9"}, UpdateCandidates{Patch: "4.0.1-ls100"}},
+		{"4.0.1-ls100", []string{"4.0.1-ls99", "4.0.1-ls100"}, UpdateCandidates{}},
+		{"4.0.0-ls5", []string{"4.0.1-ls101", "4.0.1-ls99", "4.1.0-ls9", "4.1.0-ls10", "5.0.0-ls120", "5.0.0-ls13"},
+			UpdateCandidates{Patch: "4.0.1-ls101", Minor: "4.1.0-ls10", Major: "5.0.0-ls120"}},
+		{"v1.0.0-rc9", []string{"v1.0.0-rc9", "v1.0.0-rc10"}, UpdateCandidates{Patch: "v1.0.0-rc10"}},
+		{"v1.0.0-rc9", []string{"v1.0.0-rc10", "v1.0.0"}, UpdateCandidates{Patch: "v1.0.0"}},
+		{"7.2.4-alpine3.9", []string{"7.2.4-alpine3.10", "7.2.4-alpine3.8"}, UpdateCandidates{Patch: "7.2.4-alpine3.10"}},
+		// Tags that only have more precise successors use the newest one.
+		{"16-ls9", []string{"16-ls9", "17.0-ls9", "17.0-ls10"}, UpdateCandidates{Major: "17.0-ls10"}},
+	} {
+		c := newChecker("", time.Hour)
+		fakeTags(c, tc.tags...)
+		got, err := c.GetUpdateCandidates("team/app", tc.current, "", "", "", false)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.current, err)
+		}
+		if got != tc.want {
+			t.Errorf("%s with tags %q: got %+v, want %+v", tc.current, tc.tags, got, tc.want)
 		}
 	}
 }
