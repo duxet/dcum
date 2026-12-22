@@ -401,6 +401,34 @@ IMMICH_VERSION=v3.2.4
 	}
 }
 
+func TestScanner_ScansAHiddenDirectoryItsStartedIn(t *testing.T) {
+	root := filepath.Join(t.TempDir(), ".homelab")
+	for _, dir := range []string{".", "media", ".backup", filepath.Join("media", ".old")} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, dir, "compose.yaml"), []byte("services:\n  web:\n    image: nginx:1.25.0\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Hidden directories in it are still skipped.
+	want := []string{filepath.Join(root, "compose.yaml"), filepath.Join(root, "media", "compose.yaml")}
+	for _, start := range []string{root, root + string(filepath.Separator)} {
+		images, err := NewScanner(nil).Scan(start)
+		if err != nil {
+			t.Fatalf("Scan failed: %v", err)
+		}
+		var got []string
+		for _, img := range images {
+			got = append(got, filepath.Clean(img.FilePath))
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("Scanning %s: expected images from %q, got %q", start, want, got)
+		}
+	}
+}
+
 func TestScanner_SortsServices(t *testing.T) {
 	dir := t.TempDir()
 	services := []string{"web", "db", "cache", "api", "worker", "proxy", "queue", "auth", "mail", "search"}

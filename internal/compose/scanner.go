@@ -76,8 +76,10 @@ func (s *Scanner) Scan(rootDir string) ([]ContainerImage, error) {
 		}
 
 		if info.IsDir() {
-			if strings.HasPrefix(info.Name(), ".") && info.Name() != "." {
-				return filepath.SkipDir // Skip hidden directories like .git
+			// Skip hidden directories like .git, but not the one to scan, which
+			// can be hidden itself.
+			if relPath != "." && strings.HasPrefix(info.Name(), ".") {
+				return filepath.SkipDir
 			}
 			return nil
 		}
