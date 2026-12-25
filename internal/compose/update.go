@@ -238,6 +238,9 @@ func imageEditFor(content string, services *yaml.Node, img ContainerImage, newDi
 		return imageEdit{}, errors.New("its image isn't set in this file")
 	}
 	name, tag, digest := splitImage(node.Value)
+	if tag == "" {
+		return imageEdit{}, fmt.Errorf("the file sets its image to %s, without a tag; add one, like %s:latest, so that dcum can change it", node.Value, node.Value)
+	}
 	if tag != img.CurrentVersion {
 		if variable, ok := tagVariable(tag); ok {
 			return imageEdit{}, fmt.Errorf("its version comes from %s; set %s in the .env file next to it so that dcum can change it", tag, variable)

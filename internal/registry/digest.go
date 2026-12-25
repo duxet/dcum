@@ -2,10 +2,13 @@ package registry
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
+	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 )
 
 // Digest returns the digest that a tag of an image points to in its
@@ -31,4 +34,11 @@ func Digest(imageName, tag string) (string, error) {
 		return got.Digest.String(), nil
 	}
 	return desc.Digest.String(), nil
+}
+
+// IsNotFound reports whether err, from Digest, says that the registry
+// doesn't have the image or the tag.
+func IsNotFound(err error) bool {
+	var te *transport.Error
+	return errors.As(err, &te) && te.StatusCode == http.StatusNotFound
 }

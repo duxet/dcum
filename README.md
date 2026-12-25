@@ -26,6 +26,47 @@ To check private images, dcum uses the credentials you saved with `docker login`
 
 Images whose tag isn't a version number, like `latest` or `edge`, show as "not a version": dcum can't tell which of their tags are newer. Use a version tag, or turn the tag into a version with the `wud.tag.transform` label (see [Labels](#labels)). Images pinned only to a digest, like `redis@sha256:…`, show the same way: put the version tag before the digest, like `redis:7.2.4@sha256:…`, to check them.
 
+## Command line
+
+dcum can also check and update without a UI, for example in scripts:
+
+```bash
+dcum check
+dcum update db=16.4 cache=7.4.0-alpine
+```
+
+`dcum check` lists the services in the current directory and its subdirectories with their available updates. It uses cached results that are younger than `cache_ttl`; add `--refresh` to check the registries anyway.
+
+`dcum update` changes only the services you name, to any version their registry has. If it can't update one of them, it changes nothing and tells you why. When several compose files have a service with the same name, put the file before it: `dcum update media/compose.yml:db=16.4`. Services whose version comes from the same variable in a `.env` file change together.
+
+With `--json`, both print their result as JSON. `dcum check --json` gives each service:
+
+| Field | Description |
+|---|---|
+| `file`, `service`, `image`, `current` | Where the service is, its image and its version. |
+| `status` | `update-available`, `up-to-date`, `not-version` (for a tag like `latest`) or `failed`. `error` has the reason for the last two. |
+| `updates` | The newest `patch`, `minor` and `major` update, each left out if there is none. |
+| `suggested` | The update the UIs would select, given `autoselect_max` and the service's labels. |
+| `changelog` | The [changelog link](#changelog-links) of the suggested version, or else of the current one. |
+
+`container`, `digest`, `envVar` and `envFile` are there for services that have them. Compose files that couldn't be read are listed in `skipped`. For example, to list the available patch updates:
+
+```bash
+dcum check --json | jq -r '.services[] | select(.updates.patch) | "\(.service)=\(.updates.patch)"'
+```
+
+Errors and warnings go to stderr. The exit status is 0 on success, 1 if something failed and 2 for a mistake in the command. `dcum check` also exits with 1 if it couldn't check a service or read a compose file, after printing the rest.
+
+### Coding agents
+
+To let a coding agent such as Claude Code manage your images, tell it about these commands in the `CLAUDE.md` next to your compose files:
+
+```markdown
+Use dcum to update container images. `dcum check --json` lists the available
+updates, and `dcum update SERVICE=VERSION...` applies the ones I approve. Read
+the changelog before suggesting a major update.
+```
+
 ## Web UI
 
 dcum can also run in your browser instead of the terminal:
