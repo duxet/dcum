@@ -433,6 +433,7 @@ func TestGetUpdateCandidatesIgnoresOtherNumbering(t *testing.T) {
 		{"dates follow dates", "20240329", "", alpine, UpdateCandidates{Major: "20250108"}},
 		{"commit hash of digits", "2.1.0", "", []string{"2.1.0", "4815162.0.0"}, UpdateCandidates{}},
 		{"calendar versions", "0.118.5", "", []string{"0.118.5", "2024.12.1"}, UpdateCandidates{Major: "2024.12.1"}},
+		{"calendar versions don't hide a new major version", "10.11.11", "", []string{"10.11.11", "11.0.0", "11.1.0", "2021.11.2", "2021.12.16"}, UpdateCandidates{Major: "11.1.0"}},
 		{"build numbers that got longer", "99998", "", []string{"99998", "100001"}, UpdateCandidates{Major: "100001"}},
 		{"include label decides", "3", `^\d{8}$`, alpine, UpdateCandidates{Major: "20250108"}},
 	} {
@@ -447,5 +448,24 @@ func TestGetUpdateCandidatesIgnoresOtherNumbering(t *testing.T) {
 				t.Errorf("got %+v, want %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestRenumbered(t *testing.T) {
+	for _, tc := range []struct {
+		current, newer, transform string
+		want                      bool
+	}{
+		{"10.11.11", "2021.12.16", "", true},
+		{"v3", "v20250108", "", true},
+		{"10.11.11", "11.0.0", "", false},
+		{"2024.12.1", "2025.1.0", "", false},
+		{"1.2.3", "", "", false},
+		{"latest", "2021.12.16", "", false},
+		{"build-1.2", "build-2024.1", `^build-(.+)$ => $1`, true},
+	} {
+		if got := Renumbered(tc.current, tc.newer, tc.transform); got != tc.want {
+			t.Errorf("Renumbered(%q, %q, %q) = %v, want %v", tc.current, tc.newer, tc.transform, got, tc.want)
+		}
 	}
 }

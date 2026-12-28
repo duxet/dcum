@@ -46,7 +46,7 @@ func Load() (*Config, error) {
 		"**/.git/**",
 		"**/vendor/**",
 	})
-	viper.SetDefault("autoselect_max", "major")
+	viper.SetDefault("autoselect_max", "minor")
 	viper.SetDefault("cache_ttl", "1h")
 	viper.SetDefault("ui.show_container", false)
 	viper.SetDefault("web.password", "")

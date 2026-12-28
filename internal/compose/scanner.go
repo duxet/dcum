@@ -34,6 +34,7 @@ type ContainerImage struct {
 	EnvFilePath    string // Path to the .env file containing the version definition
 	Digest         string // Digest the image is pinned to after its tag, like sha256:… in redis:7.2.4@sha256:…
 	SaveError      string // Why dcum can't save another version of the image, or "" if it can
+	VersionSource  string // Where saving changes the version, or "" if it can't; images with the same one always have the same version
 }
 
 // Scanner scans directories for docker-compose files.
@@ -366,7 +367,7 @@ func parseComposeFile(path string) ([]ContainerImage, error) {
 			Digest:         digest,
 		})
 	}
-	setSaveErrors(path, images)
+	setSaveInfo(path, images)
 
 	return images, nil
 }

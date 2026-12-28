@@ -28,7 +28,7 @@ const lookupTimeout = 30 * time.Second
 
 // cacheVersion is part of every cache key. Change it when the way candidates
 // are chosen changes, so that results cached by older versions aren't used.
-const cacheVersion = "4"
+const cacheVersion = "5"
 
 // Checker checks for updates in container registries.
 type Checker struct {
@@ -274,6 +274,23 @@ func sameNumbering(current, candidate *semver.Version) bool {
 	return digits(candidate) < 6 || digits(candidate) <= digits(current)+1
 }
 
+// Renumbered reports whether an update from the tag current to the tag newer
+// changes how the versions are numbered, usually to calendar versions, like
+// from 0.118.5 to 2020.12.0. The higher number doesn't tell that it's newer:
+// jellyfin has the tag 2021.12.16 of an old build next to 10.11.11.
+func Renumbered(current, newer, transformExpr string) bool {
+	from, err := semver.NewVersion(ApplyTransform(current, transformExpr))
+	if err != nil {
+		return false
+	}
+	to, err := semver.NewVersion(ApplyTransform(newer, transformExpr))
+	return err == nil && renumbered(from, to)
+}
+
+func renumbered(from, to *semver.Version) bool {
+	return from.Major() < 1000 && to.Major() >= 1000
+}
+
 // ErrNotVersion is returned for an image whose tag isn't a version number,
 // such as latest, so there's no telling which tags are newer.
 var ErrNotVersion = errors.New("its tag isn't a version number")
@@ -405,6 +422,11 @@ func (c *Checker) GetUpdateCandidates(imageName, currentVersion string, includeR
 				bestMinor = v
 				hasMinor = true
 			} else if v.Parsed.Major() > currentV.Major() {
+				// Calendar versions come last, whether they're newer or not,
+				// so they don't replace a version like the current one.
+				if hasMajor && renumbered(currentV, v.Parsed) && !renumbered(currentV, bestMajor.Parsed) {
+					continue
+				}
 				bestMajor = v
 				hasMajor = true
 			}

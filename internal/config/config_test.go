@@ -69,8 +69,8 @@ func TestLoadAutoSelectMaxDefault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if cfg.AutoSelectMax != "major" {
-		t.Errorf("expected default %q, got %q", "major", cfg.AutoSelectMax)
+	if cfg.AutoSelectMax != "minor" {
+		t.Errorf("expected default %q, got %q", "minor", cfg.AutoSelectMax)
 	}
 }
 

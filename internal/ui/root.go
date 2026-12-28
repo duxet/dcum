@@ -77,7 +77,7 @@ func NewRoot(cfg *config.Config) *Root {
 
 	autoSelectMax, ok := ParseUpdateLevel(cfg.AutoSelectMax)
 	if !ok {
-		autoSelectMax = UpdateLevelMajor
+		autoSelectMax = UpdateLevelMinor
 	}
 
 	r := &Root{
@@ -331,11 +331,8 @@ func (r *Root) checkUpdates(checker *registry.Checker, groups []ImageGroup, tota
 					r.images[idx].UpdateMinor = candidates.Minor
 					r.images[idx].UpdateMajor = candidates.Major
 
-					if !autoSelect {
-						continue
-					}
-					if v := AutoSelect(r.images[idx], candidates, r.autoSelectMax); v != "" {
-						r.images[idx].NewVersion = v
+					if autoSelect {
+						AutoSelect(r.images, idx, func(i int) bool { return r.checkStatus[i] == CheckStateDone }, r.autoSelectMax)
 					}
 				}
 				r.updateProgressBar(int(completed), totalImages)
@@ -546,6 +543,12 @@ func hasUpdates(img compose.ContainerImage) bool {
 	return img.UpdatePatch != "" || img.UpdateMinor != "" || img.UpdateMajor != ""
 }
 
+// canChange reports whether the version of an image can change on save:
+// because it has updates, or because one that shares its version does.
+func (r *Root) canChange(index int) bool {
+	return hasUpdates(r.images[index]) || slices.ContainsFunc(SharedWith(r.images, index), func(i int) bool { return hasUpdates(r.images[i]) })
+}
+
 // saveErrorMessage lists the updates of an image that dcum can't save, for
 // changing it by hand, and says why it can't.
 func saveErrorMessage(img compose.ContainerImage) string {
@@ -682,9 +685,10 @@ func (r *Root) cycleVersion(index int) {
 		// Currently Major selected. Go to None.
 		img.NewVersion = ""
 	default:
-		// Unknown state, reset
+		// Selected through another image that shares its version, reset
 		img.NewVersion = ""
 	}
+	SelectVersion(r.images, index, img.NewVersion)
 }
 
 func (r *Root) refreshTable() {
@@ -712,11 +716,9 @@ func (r *Root) refreshTable() {
 
 	// Update displayedIndices based on filter
 	r.displayedIndices = []int{}
-	for i, img := range r.images {
-		if r.filterUpdates {
-			if !hasUpdates(img) {
-				continue
-			}
+	for i := range r.images {
+		if r.filterUpdates && !r.canChange(i) {
+			continue
 		}
 		r.displayedIndices = append(r.displayedIndices, i)
 	}
@@ -772,7 +774,7 @@ func (r *Root) refreshTable() {
 			if newVerText == "" {
 				newVerText = "-"
 				// Hint that updates exist but none is selected (e.g. a major
-				// update skipped by the dcum.autoselect.max label)
+				// update above the level that's selected automatically)
 				if hasUpdates(img) {
 					if img.SaveError != "" {
 						newVerText = "can't save"
@@ -808,6 +810,8 @@ func (r *Root) refreshTable() {
 						newVerText += " ↑"
 					}
 				} else {
+					// Selected through another image that shares its version.
+					newVerText += " (shared)"
 					newVerColor = tcell.ColorWhite
 				}
 			}

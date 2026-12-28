@@ -372,3 +372,42 @@ func TestUpdateImagesPutsFilesBackWhenWritingFails(t *testing.T) {
 		})
 	}
 }
+
+func TestScanSetsVersionSource(t *testing.T) {
+	_, images := scan(t, map[string]string{
+		"docker-compose.yml": `x-app: &app
+  image: myorg/app:1.2.0
+services:
+  api:
+    <<: *app
+  worker:
+    <<: *app
+  other:
+    image: myorg/app:1.2.0
+  server:
+    image: myorg/server:${VERSION}
+  ml:
+    image: myorg/ml:${VERSION}
+  cli:
+    image: myorg/cli:${CLI_VERSION}
+  gpu:
+    image: myorg/ml:${VERSION}-cuda
+`,
+		".env": "VERSION=1.2.0\nCLI_VERSION=1.2.0\n",
+	})
+	sources := make(map[string][]string) // VersionSource -> services
+	for _, img := range images {
+		sources[img.VersionSource] = append(sources[img.VersionSource], img.ServiceName)
+		if (img.VersionSource == "") != (img.SaveError != "") {
+			t.Errorf("%s: got source %q with SaveError %q, want exactly one", img.ServiceName, img.VersionSource, img.SaveError)
+		}
+	}
+	var got []string
+	for _, services := range sources {
+		got = append(got, strings.Join(services, " "))
+	}
+	slices.Sort(got)
+	if want := []string{"api worker", "cli", "gpu", "ml server", "other"}; !slices.Equal(got, want) {
+		t.Errorf("got services %q by source, want %q", got, want)
+	}
+}

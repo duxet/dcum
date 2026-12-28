@@ -370,6 +370,7 @@ td.current { white-space: nowrap; }
 
 .choice.keep { --level: var(--muted); --level-bg: var(--surface-muted); }
 .choice.keep .chip { font-family: var(--sans); }
+.choice.shared { --level: var(--accent); --level-bg: var(--surface-muted); }
 .choice.patch { --level: var(--patch); --level-bg: var(--patch-bg); }
 .choice.minor { --level: var(--minor); --level-bg: var(--minor-bg); }
 .choice.major { --level: var(--major); --level-bg: var(--major-bg); }

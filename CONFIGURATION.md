@@ -15,7 +15,7 @@ exclude_patterns:
   - "**/.venv/**"
   - "**/venv/**"
 
-autoselect_max: minor
+autoselect_max: patch
 cache_ttl: 12h
 ```
 
@@ -24,8 +24,8 @@ cache_ttl: 12h
 `autoselect_max` sets the highest update level that dcum selects automatically after checking for updates. It applies to all services:
 
 - `patch` - select patch updates only
-- `minor` - select patch or minor updates
-- `major` - select any update (default)
+- `minor` - select patch or minor updates (default)
+- `major` - select any update
 
 Updates above this level are still listed and can be selected manually with Enter. The `dcum.autoselect.max` label on a service overrides this setting, so you can lower it for one service (e.g. a database) or raise it for one service when the global setting is lower. An invalid value stops dcum at startup with an error.
 
@@ -41,8 +41,8 @@ You can also configure dcum using environment variables with the `DCUM_` prefix.
 # Set exclusion patterns via environment variable
 export DCUM_EXCLUDE_PATTERNS="**/node_modules/**,**/.git/**,**/vendor/**"
 
-# Never select major updates automatically
-export DCUM_AUTOSELECT_MAX=minor
+# Select major updates automatically, too
+export DCUM_AUTOSELECT_MAX=major
 
 # Check the registries on every start
 export DCUM_CACHE_TTL=0

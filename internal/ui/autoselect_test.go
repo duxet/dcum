@@ -65,20 +65,59 @@ func TestDefaultVersion(t *testing.T) {
 }
 
 func TestAutoSelect(t *testing.T) {
-	candidates := registry.UpdateCandidates{Minor: "16.6", Major: "17.2"}
+	app := func(patch, minor, major string) compose.ContainerImage {
+		return compose.ContainerImage{ImageName: "team/app", CurrentVersion: "1.0.0", UpdatePatch: patch, UpdateMinor: minor, UpdateMajor: major}
+	}
+	with := func(img compose.ContainerImage, change func(*compose.ContainerImage)) compose.ContainerImage {
+		change(&img)
+		return img
+	}
+	shared := func(img compose.ContainerImage) compose.ContainerImage {
+		img.VersionSource = "/stacks/.env:APP_VERSION"
+		return img
+	}
+	const unchecked = "unchecked" // CurrentVersion of images whose check isn't done
+
 	for _, tc := range []struct {
 		name     string
-		img      compose.ContainerImage
-		fallback UpdateLevel
-		expected string
+		images   []compose.ContainerImage // checked in this order
+		expected []string
 	}{
-		{"lowest update", compose.ContainerImage{}, UpdateLevelMajor, "16.6"},
-		{"label overrides fallback", compose.ContainerImage{Labels: map[string]string{AutoSelectMaxLabel: "patch"}}, UpdateLevelMajor, ""},
-		{"can't be saved", compose.ContainerImage{SaveError: "its image isn't set in this file"}, UpdateLevelMajor, ""},
+		{"lowest update", []compose.ContainerImage{app("", "1.1.0", "2.0.0")}, []string{"1.1.0"}},
+		{"label overrides fallback", []compose.ContainerImage{
+			with(app("", "1.1.0", ""), func(img *compose.ContainerImage) { img.Labels = map[string]string{AutoSelectMaxLabel: "patch"} }),
+		}, []string{""}},
+		{"can't be saved", []compose.ContainerImage{
+			with(app("1.0.1", "", ""), func(img *compose.ContainerImage) { img.SaveError = "its image isn't set in this file" }),
+		}, []string{""}},
+		{"calendar version", []compose.ContainerImage{app("", "", "2021.12.16")}, []string{""}},
+		{"calendar version after a lower update", []compose.ContainerImage{app("1.0.1", "", "2021.12.16")}, []string{"1.0.1"}},
+		{"independent images", []compose.ContainerImage{app("1.0.1", "", ""), app("1.0.2", "", "")}, []string{"1.0.1", "1.0.2"}},
+		{"shared, same update", []compose.ContainerImage{shared(app("1.0.1", "", "")), shared(app("1.0.1", "", ""))}, []string{"1.0.1", "1.0.1"}},
+		{"shared, different updates", []compose.ContainerImage{shared(app("1.0.1", "", "")), shared(app("1.0.2", "", ""))}, []string{"", ""}},
+		{"shared, one without updates", []compose.ContainerImage{shared(app("1.0.1", "", "")), shared(app("", "", ""))}, []string{"", ""}},
+		{"shared, one unchecked", []compose.ContainerImage{
+			shared(app("1.0.1", "", "")),
+			with(shared(app("1.0.1", "", "")), func(img *compose.ContainerImage) { img.CurrentVersion = unchecked }),
+		}, []string{"", ""}},
+		{"shared, selected during the check", []compose.ContainerImage{
+			with(shared(app("1.0.1", "1.1.0", "")), func(img *compose.ContainerImage) { img.NewVersion = "1.1.0" }),
+			with(shared(app("1.0.1", "1.1.0", "")), func(img *compose.ContainerImage) { img.NewVersion = "1.1.0" }),
+		}, []string{"1.1.0", "1.1.0"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := AutoSelect(tc.img, candidates, tc.fallback); got != tc.expected {
-				t.Errorf("expected %q, got %q", tc.expected, got)
+			done := 0
+			checked := func(i int) bool { return i <= done && tc.images[i].CurrentVersion != unchecked }
+			for i := range tc.images {
+				done = i
+				if checked(i) {
+					AutoSelect(tc.images, i, checked, UpdateLevelMajor)
+				}
+			}
+			for i, img := range tc.images {
+				if img.NewVersion != tc.expected[i] {
+					t.Errorf("image %d: expected %q, got %q", i, tc.expected[i], img.NewVersion)
+				}
 			}
 		})
 	}

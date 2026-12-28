@@ -50,15 +50,68 @@ func AutoSelectMax(labels map[string]string, fallback UpdateLevel) UpdateLevel {
 	return level
 }
 
-// AutoSelect returns the version to select automatically for img after an
-// update check, or an empty string for none. It selects nothing that can't be
-// saved, because that would keep all other updates from being saved, too.
+// AutoSelect selects the default update of images[index], if it has one, after
+// a check found its updates. Images that share their version with others, see
+// SharedWith, get a version only if it's the default update of all of them,
+// because another one might not exist for some; so it waits until the last of
+// them is checked. checked reports whether the updates of an image are known.
 // fallback applies to services without the label.
-func AutoSelect(img compose.ContainerImage, candidates registry.UpdateCandidates, fallback UpdateLevel) string {
+func AutoSelect(images []compose.ContainerImage, index int, checked func(int) bool, fallback UpdateLevel) {
+	version := autoVersion(images[index], fallback)
+	for _, i := range SharedWith(images, index) {
+		if images[i].NewVersion != "" {
+			return // the user selected one during the check
+		}
+		if !checked(i) || autoVersion(images[i], fallback) != version {
+			version = ""
+		}
+	}
+	if version != "" {
+		SelectVersion(images, index, version)
+	}
+}
+
+// autoVersion returns the version to select automatically for img, or an
+// empty string for none. It leaves out what can't be saved, because that would
+// keep all other updates from being saved, too, and versions that are
+// numbered in another way, because they can be older.
+func autoVersion(img compose.ContainerImage, fallback UpdateLevel) string {
 	if img.SaveError != "" {
 		return ""
 	}
-	return DefaultVersion(candidates, AutoSelectMax(img.Labels, fallback))
+	candidates := registry.UpdateCandidates{Patch: img.UpdatePatch, Minor: img.UpdateMinor, Major: img.UpdateMajor}
+	version := DefaultVersion(candidates, AutoSelectMax(img.Labels, fallback))
+	if registry.Renumbered(img.CurrentVersion, version, img.Labels["wud.tag.transform"]) {
+		return ""
+	}
+	return version
+}
+
+// SelectVersion selects the version that images[index] is updated to on save,
+// or none if version is empty. It selects it for the images that share their
+// version with it, too, because saving changes them as well.
+func SelectVersion(images []compose.ContainerImage, index int, version string) {
+	images[index].NewVersion = version
+	for _, i := range SharedWith(images, index) {
+		images[i].NewVersion = version
+	}
+}
+
+// SharedWith returns the indices of the other images whose version is written
+// in the same place as that of images[index], such as a variable in a .env
+// file that several services use.
+func SharedWith(images []compose.ContainerImage, index int) []int {
+	source := images[index].VersionSource
+	if source == "" {
+		return nil
+	}
+	var shared []int
+	for i, img := range images {
+		if i != index && img.VersionSource == source {
+			shared = append(shared, i)
+		}
+	}
+	return shared
 }
 
 // DefaultVersion picks the version to select automatically, preferring
