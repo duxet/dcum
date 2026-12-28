@@ -3,6 +3,7 @@ package ui
 import (
 	"strings"
 
+	"github.com/duxet/dcum/internal/compose"
 	"github.com/duxet/dcum/internal/registry"
 )
 
@@ -47,6 +48,17 @@ func AutoSelectMax(labels map[string]string, fallback UpdateLevel) UpdateLevel {
 	}
 	level, _ := ParseUpdateLevel(val)
 	return level
+}
+
+// AutoSelect returns the version to select automatically for img after an
+// update check, or an empty string for none. It selects nothing that can't be
+// saved, because that would keep all other updates from being saved, too.
+// fallback applies to services without the label.
+func AutoSelect(img compose.ContainerImage, candidates registry.UpdateCandidates, fallback UpdateLevel) string {
+	if img.SaveError != "" {
+		return ""
+	}
+	return DefaultVersion(candidates, AutoSelectMax(img.Labels, fallback))
 }
 
 // DefaultVersion picks the version to select automatically, preferring

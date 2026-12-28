@@ -55,11 +55,11 @@ function render(next) {
   renderSkipped();
 }
 
-// renderSkipped lists the compose files that couldn't be read.
+// renderSkipped lists the compose files and folders that couldn't be read.
 function renderSkipped() {
   const { skipped } = state;
   skippedBox.hidden = skipped.length === 0;
-  const title = skipped.length === 1 ? "1 compose file couldn't be read:" : `${skipped.length} compose files couldn't be read:`;
+  const title = skipped.length === 1 ? "1 file or folder couldn't be read:" : `${skipped.length} files or folders couldn't be read:`;
   skippedBox.replaceChildren(el('strong', { textContent: title }), el('ul', {}, ...skipped.map((text) => el('li', { textContent: text }))));
 }
 
@@ -159,6 +159,7 @@ function updateCell(img) {
       if (img.updates[level]) choices.append(choice(img, level, img.updates[level]));
     }
     td.append(choices);
+    if (img.saveError) td.append(el('span', { className: 'save-error', textContent: `Can't save: ${img.saveError}.` }));
   }
   return td;
 }
@@ -168,7 +169,7 @@ function choice(img, level, version) {
   const chip = el('span', { className: 'chip', title: keep ? `Keep ${img.current}` : `${version} (${level} update)` },
     el('span', { className: 'ver', textContent: keep ? 'Keep' : version }));
   if (!keep) chip.append(el('span', { className: 'level', textContent: level }));
-  const input = el('input', { type: 'radio', name: `version-${img.id}`, value: version, checked: img.selected === version });
+  const input = el('input', { type: 'radio', name: `version-${img.id}`, value: version, checked: img.selected === version, disabled: Boolean(img.saveError) });
   return el('label', { className: `choice ${level}` }, input, chip);
 }
 

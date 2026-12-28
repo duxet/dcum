@@ -502,3 +502,48 @@ func TestScanner_Skipped(t *testing.T) {
 		t.Errorf("Expected no skipped files after removing the bad one, got %v", s.Skipped())
 	}
 }
+
+func TestScanner_SkipsUnreadableDirectories(t *testing.T) {
+	dir := t.TempDir()
+	content := []byte("services:\n  web:\n    image: nginx:1.25.0\n")
+	// The data directory comes between the two files in the scan.
+	for _, name := range []string{"app", "zone"} {
+		if err := os.MkdirAll(filepath.Join(dir, name), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name, "compose.yaml"), content, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data := filepath.Join(dir, "app", "data")
+	if err := os.Mkdir(data, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(data, 0755) })
+	if _, err := os.ReadDir(data); err == nil {
+		t.Skip("this user can read directories without permission")
+	}
+
+	s := NewScanner(nil)
+	images, err := s.Scan(dir)
+	if err != nil {
+		t.Fatalf("Scan failed: %v", err)
+	}
+	if len(images) != 2 {
+		t.Errorf("Expected the images of both files, got %v", images)
+	}
+	if skipped := s.Skipped(); len(skipped) != 1 || skipped[0].Error() != data+": permission denied" {
+		t.Errorf("Expected only %s to be skipped, got %v", data, skipped)
+	}
+
+	// Excluding the directory stops it from being listed.
+	s = NewScanner([]string{"**/data/**"})
+	if images, err := s.Scan(dir); err != nil || len(images) != 2 || len(s.Skipped()) != 0 {
+		t.Errorf("With data excluded, got %d images, skipped %v and error %v", len(images), s.Skipped(), err)
+	}
+
+	// There's nothing to show if the scanned directory itself is unreadable.
+	if _, err := NewScanner(nil).Scan(data); err == nil {
+		t.Error("Expected scanning an unreadable directory to fail")
+	}
+}

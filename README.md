@@ -16,7 +16,9 @@ Run `dcum --version` to see which version you have.
 
 Run dcum to start the UI. App will automatically find all docker-compose files in the current directory and subdirectories. All found container images will be displayed in a table. For each record you will be able to pick the version you want to upgrade to. After you have selected the versions you want to upgrade to, you can apply the changes.
 
-Saving changes only the services you selected: their `image:` in the compose file, or the variable in the `.env` file that their version comes from. If dcum can't change one of them, for example because its version comes from a variable that isn't set in a `.env` file, it saves nothing and tells you why.
+Saving changes only the services you selected: their `image:` in the compose file, or the variable in the `.env` file that their version comes from. If writing one of the files fails, dcum puts back the ones it already changed and tells you why.
+
+dcum can't change some images, for example because their version comes from a variable that isn't set in a `.env` file, or because you can't write to their compose file. Their updates show as "can't save", and you can't select them, so that they don't get in the way of the others. Press Enter on one to see why; the web UI shows it below the versions.
 
 Press `c` to open the changelog of the selected service in your browser, for the version you selected, or its current version if you selected none. dcum gets its address from the service's `wud.link.changelog` label; see [Changelog links](#changelog-links). Without a display to open a browser on, for example over SSH, dcum shows the address instead.
 
@@ -80,6 +82,8 @@ Default exclusion patterns (if no config file is found):
 - `**/.git/**`
 - `**/vendor/**`
 
+dcum skips folders it isn't allowed to read, such as the data folder of a database, and lists them when it starts. Exclude them to stop that.
+
 ### Automatic Version Selection
 
 Set `autoselect_max` to the highest update level (`patch`, `minor` or `major`) that dcum selects automatically for all services. The default is `major`.
@@ -124,7 +128,7 @@ Update checks can be tuned per service with labels in your compose files:
 
 The `wud.*` labels follow the [What's Up Docker](https://getwud.github.io/wud/) format.
 
-Without `wud.tag.include`, dcum only suggests tags like the current one, so an update keeps the image variant: `redis:7.0.0-alpine` only gets other `-alpine` tags, and `traefik:v2.10.4` only `v` tags. A pre-release such as `-rc1` can also update to the release. An update also keeps how many version numbers the tag has: `postgres:16` gets `17`, not `17.2`, and `nginx:1.21` gets `1.27`, not `1.21.6`. If the registry has no such tag for the newest release, dcum suggests the more precise one, so that the update isn't missed. Use `wud.tag.include` to choose tags yourself.
+Without `wud.tag.include`, dcum only suggests tags like the current one, so an update keeps the image variant: `redis:7.0.0-alpine` only gets other `-alpine` tags, and `traefik:v2.10.4` only `v` tags. A pre-release such as `-rc1` can also update to the release. An update also keeps how many version numbers the tag has: `postgres:16` gets `17`, not `17.2`, and `nginx:1.21` gets `1.27`, not `1.21.6`. If the registry has no such tag for the newest release, dcum suggests the more precise one, so that the update isn't missed. Tags that are numbered in another way, such as the date `20250108` next to `3.21`, aren't suggested. Use `wud.tag.include` to choose tags yourself.
 
 ### Limiting automatic selection
 

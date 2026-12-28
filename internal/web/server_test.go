@@ -468,7 +468,8 @@ func TestDisplayURL(t *testing.T) {
 
 func TestSaveErrorShowsRelativePaths(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "docker-compose.yml"), []byte("services:\n  tools:\n    image: alpine:${ALPINE_TAG:-3.19.0}\n"), 0o644); err != nil {
+	path := filepath.Join(dir, "docker-compose.yml")
+	if err := os.WriteFile(path, []byte("services:\n  tools:\n    image: alpine:3.19.0\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	images, err := compose.NewScanner(nil).Scan(dir)
@@ -477,11 +478,56 @@ func TestSaveErrorShowsRelativePaths(t *testing.T) {
 	}
 	checker := &fakeChecker{results: map[string]registry.UpdateCandidates{"alpine:3.19.0": {Patch: "3.19.1"}}}
 	_, ts := newServer(t, defaultConfig, dir, images, checker)
+	// The file changes after the scan, so saving is refused.
+	if err := os.WriteFile(path, []byte("services:\n  tools:\n    image: alpine:3.18.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	code, body := do(t, ts, http.MethodPost, "/api/save", "")
 	if code != http.StatusInternalServerError || !strings.Contains(body, "can't update tools in docker-compose.yml:") {
 		t.Errorf("got %d %s, want an error naming docker-compose.yml relative to the scanned directory", code, body)
 	}
+}
+
+func TestUnsavableUpdatesDontBlockOthers(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "docker-compose.yml")
+	content := "services:\n  tools:\n    image: alpine:${ALPINE_TAG:-3.19.0}\n  web:\n    image: nginx:1.25.0\n"
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	images, err := compose.NewScanner(nil).Scan(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checker := &fakeChecker{results: map[string]registry.UpdateCandidates{
+		"alpine:3.19.0": {Patch: "3.19.1"},
+		"nginx:1.25.0":  {Patch: "1.25.5"},
+		"nginx:1.25.5":  {},
+	}}
+	s, ts := newServer(t, defaultConfig, dir, images, checker)
+
+	// The update is listed with the reason, but neither dcum nor the user can
+	// select it.
+	tools := findImage(t, s.snapshot(), "tools")
+	if tools.Selected != "" || tools.Updates.Patch != "3.19.1" || !strings.Contains(tools.SaveError, "set ALPINE_TAG in the .env file") {
+		t.Errorf("tools: %+v, want its update listed but not selected, and why it can't be saved", tools)
+	}
+	if code, body := do(t, ts, http.MethodPut, fmt.Sprintf("/api/images/%d", tools.ID), `{"selected":"3.19.1"}`); code != http.StatusConflict || !strings.Contains(body, "ALPINE_TAG") {
+		t.Errorf("selecting tools: got %d %s, want 409 with the reason", code, body)
+	}
+
+	if code, body := do(t, ts, http.MethodPost, "/api/save", ""); code != http.StatusOK || body != `{"saved":1}` {
+		t.Fatalf("save: got %d %s, want 200 {\"saved\":1}", code, body)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := strings.Replace(content, "nginx:1.25.0", "nginx:1.25.5", 1); string(data) != want {
+		t.Errorf("compose file:\n%s\nwant:\n%s", data, want)
+	}
+	waitIdle(t, s)
 }
 
 func TestStateListsSkippedFiles(t *testing.T) {

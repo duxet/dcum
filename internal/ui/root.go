@@ -130,7 +130,7 @@ func (r *Root) updateProgressBar(current, total int) {
 
 // Render displays the list of container images in the table.
 // Render shows images and starts checking them for updates. skipped lists
-// the compose files that couldn't be read. Refreshing calls rescan, if it
+// the files and folders that couldn't be read. Refreshing calls rescan, if it
 // isn't nil, to scan the compose files again.
 func (r *Root) Render(images []compose.ContainerImage, skipped []error, checker *registry.Checker, rescan func() ([]compose.ContainerImage, []error, error)) error {
 	r.images = images
@@ -334,8 +334,7 @@ func (r *Root) checkUpdates(checker *registry.Checker, groups []ImageGroup, tota
 					if !autoSelect {
 						continue
 					}
-					maxLevel := AutoSelectMax(r.images[idx].Labels, r.autoSelectMax)
-					if v := DefaultVersion(candidates, maxLevel); v != "" {
+					if v := AutoSelect(r.images[idx], candidates, r.autoSelectMax); v != "" {
 						r.images[idx].NewVersion = v
 					}
 				}
@@ -469,7 +468,11 @@ func (r *Root) saveChanges() {
 	}
 	scanner := compose.NewScanner([]string{}) // No exclusion needed for saving
 	if err := scanner.UpdateImages(r.images, r.digests); err != nil {
-		r.showError("Nothing was saved", relativePaths(err.Error()))
+		title := "Nothing was saved"
+		if errors.Is(err, compose.ErrPartlySaved) {
+			title = "Saving failed partway"
+		}
+		r.showError(title, relativePaths(err.Error()))
 		return
 	}
 	if saved == 1 {
@@ -517,7 +520,7 @@ func (r *Root) recheck(indices []int) {
 }
 
 // selectRow cycles the selected version of a table row, or shows why
-// checking it failed.
+// checking it failed or why its updates can't be saved.
 func (r *Root) selectRow(row int) {
 	if row <= 0 || row > len(r.displayedIndices) {
 		return
@@ -531,8 +534,28 @@ func (r *Root) selectRow(row int) {
 		r.showError("Can't check "+r.images[idx].ServiceName, NotVersionMessage(r.images[idx]))
 		return
 	}
+	if img := r.images[idx]; img.SaveError != "" && hasUpdates(img) {
+		r.showError("Can't update "+img.ServiceName, relativePaths(saveErrorMessage(img)))
+		return
+	}
 	r.cycleVersion(idx)
 	r.refreshTable()
+}
+
+func hasUpdates(img compose.ContainerImage) bool {
+	return img.UpdatePatch != "" || img.UpdateMinor != "" || img.UpdateMajor != ""
+}
+
+// saveErrorMessage lists the updates of an image that dcum can't save, for
+// changing it by hand, and says why it can't.
+func saveErrorMessage(img compose.ContainerImage) string {
+	var updates []string
+	for _, version := range []string{img.UpdatePatch, img.UpdateMinor, img.UpdateMajor} {
+		if version != "" {
+			updates = append(updates, version)
+		}
+	}
+	return fmt.Sprintf("Newer versions of %s: %s\n\ndcum can't save them: %s.", img.ImageName, strings.Join(updates, ", "), img.SaveError)
 }
 
 // NotVersionMessage explains why an image with a tag like latest isn't
@@ -545,7 +568,8 @@ func NotVersionMessage(img compose.ContainerImage) string {
 	return fmt.Sprintf("%s isn't a version dcum understands, like 1.2.3, so dcum can't tell which tags of %s are newer. Use a version tag, or turn this one into a version with the wud.tag.transform label.", img.CurrentVersion, img.ImageName)
 }
 
-// showSkipped lists the compose files that couldn't be read, if any.
+// showSkipped lists the compose files and folders that couldn't be read, if
+// any.
 func (r *Root) showSkipped(skipped []error) {
 	if len(skipped) == 0 {
 		return
@@ -554,9 +578,9 @@ func (r *Root) showSkipped(skipped []error) {
 	for i, err := range skipped {
 		lines[i] = relativePaths(err.Error())
 	}
-	title := "1 compose file couldn't be read"
+	title := "1 file or folder couldn't be read"
 	if len(skipped) > 1 {
-		title = fmt.Sprintf("%d compose files couldn't be read", len(skipped))
+		title = fmt.Sprintf("%d files or folders couldn't be read", len(skipped))
 	}
 	r.showError(title, strings.Join(lines, "\n\n"))
 }
@@ -690,7 +714,7 @@ func (r *Root) refreshTable() {
 	r.displayedIndices = []int{}
 	for i, img := range r.images {
 		if r.filterUpdates {
-			if img.UpdatePatch == "" && img.UpdateMinor == "" && img.UpdateMajor == "" {
+			if !hasUpdates(img) {
 				continue
 			}
 		}
@@ -749,7 +773,10 @@ func (r *Root) refreshTable() {
 				newVerText = "-"
 				// Hint that updates exist but none is selected (e.g. a major
 				// update skipped by the dcum.autoselect.max label)
-				if img.UpdatePatch != "" || img.UpdateMinor != "" || img.UpdateMajor != "" {
+				if hasUpdates(img) {
+					if img.SaveError != "" {
+						newVerText = "can't save"
+					}
 					newVerText += " ↑"
 				}
 			} else {

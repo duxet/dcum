@@ -1,8 +1,10 @@
 package compose
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"regexp"
@@ -26,21 +28,27 @@ const maxDigestLookups = 5
 // to check whether images can be saved.
 const placeholderDigest = "sha256:0000000000000000000000000000000000000000000000000000000000000000"
 
+// ErrPartlySaved is returned when saving failed after some files were
+// written, and they couldn't be put back as they were.
+var ErrPartlySaved = errors.New("some files were changed")
+
+// writeFile writes a file. Tests replace it.
+var writeFile = os.WriteFile
+
 // UpdateImages writes the selected version (NewVersion) of each image to its
 // compose file, or to the .env file its version comes from. Images pinned to
 // a digest get the digest of their new version from digests, as
 // LookupDigests returns them; once saved, their Digest is that digest. It
 // changes only the selected services. If any of them can't be updated, it
-// writes nothing and returns an error that says why.
+// leaves all files as they were and returns an error that says why. The error
+// is ErrPartlySaved if that wasn't possible.
 func (s *Scanner) UpdateImages(images []ContainerImage, digests map[string]string) error {
 	paths, updated, err := newContents(images, digests)
 	if err != nil {
 		return err
 	}
-	for _, path := range paths {
-		if err := os.WriteFile(path, []byte(updated[path]), 0644); err != nil {
-			return fmt.Errorf("writing file %s: %w", path, err)
-		}
+	if err := writeFiles(paths, updated); err != nil {
+		return err
 	}
 	// Keep the images in step with their files, so that they can be saved
 	// again.
@@ -50,6 +58,63 @@ func (s *Scanner) UpdateImages(images []ContainerImage, digests map[string]strin
 		}
 	}
 	return nil
+}
+
+// writeFiles writes the updated content of the files at paths. It first
+// checks that it can write all of them. If writing one still fails, for
+// example because the disk is full, it puts back the ones it changed. It
+// writes the files in place, rather than replacing them, to keep their owner
+// and permissions, and symbolic links to them.
+func writeFiles(paths []string, updated map[string]string) error {
+	originals := make([][]byte, len(paths))
+	var errs []error
+	for i, path := range paths {
+		var err error
+		if originals[i], err = readWritable(path); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if len(errs) > 0 {
+		return errors.Join(errs...)
+	}
+
+	for i, path := range paths {
+		err := writeFile(path, []byte(updated[path]), 0644)
+		if err == nil {
+			continue
+		}
+		err = fmt.Errorf("can't write %s: %w", path, withoutPath(err))
+		// The file itself can be written partly.
+		for j := range i + 1 {
+			if restoreErr := restoreFile(paths[j], originals[j]); restoreErr != nil {
+				errs = append(errs, fmt.Errorf("can't put %s back as it was: %w", paths[j], withoutPath(restoreErr)))
+			}
+		}
+		if len(errs) > 0 {
+			return fmt.Errorf("%w\n%w: %w", err, ErrPartlySaved, errors.Join(errs...))
+		}
+		return err
+	}
+	return nil
+}
+
+// readWritable returns the content of a file, or an error if it can't be
+// written.
+func readWritable(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return nil, fmt.Errorf("can't write %s: %w", path, withoutPath(err))
+	}
+	defer f.Close()
+	return io.ReadAll(f)
+}
+
+// restoreFile writes the original content of a file, unless it still has it.
+func restoreFile(path string, original []byte) error {
+	if content, err := os.ReadFile(path); err == nil && bytes.Equal(content, original) {
+		return nil
+	}
+	return writeFile(path, original, 0644)
 }
 
 // LookupDigests looks up the digests that saving images needs, in their
@@ -144,12 +209,12 @@ func newContents(images []ContainerImage, digests map[string]string) (paths []st
 		if img.NewVersion == "" {
 			continue
 		}
-		path, env := img.FilePath, false
-		if img.EnvVarName != "" && img.EnvFilePath != "" {
-			path, env = img.EnvFilePath, true
+		path, env := img.FilePath, versionInEnvFile(img)
+		if env {
+			path = img.EnvFilePath
 		}
 		if env && img.Digest != "" {
-			errs = append(errs, fmt.Errorf("can't update %s: its image is pinned to a digest, but its version comes from %s, and dcum can't change both", img.ServiceName, img.EnvVarName))
+			errs = append(errs, fmt.Errorf("can't update %s: %w", img.ServiceName, errPinnedVariable(img)))
 			continue
 		}
 		f, ok := files[path]
@@ -183,17 +248,87 @@ func newContents(images []ContainerImage, digests map[string]string) (paths []st
 	return paths, updated, nil
 }
 
+// versionInEnvFile reports whether the version of img comes from a variable
+// in a .env file, so that saving changes that file.
+func versionInEnvFile(img ContainerImage) bool {
+	return img.EnvVarName != "" && img.EnvFilePath != ""
+}
+
+func errPinnedVariable(img ContainerImage) error {
+	return fmt.Errorf("its image is pinned to a digest, but its version comes from %s, and dcum can't change both", img.EnvVarName)
+}
+
+// outdatedError says how a file differs from what was scanned.
+type outdatedError string
+
+func (e outdatedError) Error() string { return string(e) + "; refresh to scan it again" }
+
+// setSaveErrors sets SaveError of the images that were just scanned in the
+// compose file at path, so that a UI doesn't select updates that saving would
+// refuse.
+func setSaveErrors(path string, images []ContainerImage) {
+	var services *yaml.Node
+	content, err := os.ReadFile(path)
+	if err == nil {
+		services, err = parseServices(path, string(content))
+	}
+	for i, img := range images {
+		imgErr := err
+		if imgErr == nil {
+			imgErr = checkSave(string(content), services, img)
+		}
+		var outdated outdatedError
+		if errors.As(imgErr, &outdated) {
+			// Scanning it again wouldn't help.
+			images[i].SaveError = string(outdated)
+		} else if imgErr != nil {
+			images[i].SaveError = imgErr.Error()
+		}
+	}
+}
+
+// checkSave returns why another version of img can't be saved, or nil.
+// content and services are those of its compose file.
+func checkSave(content string, services *yaml.Node, img ContainerImage) error {
+	img.NewVersion = "0" // which version it is doesn't matter
+	if !versionInEnvFile(img) {
+		if _, err := imageEditFor(content, services, img, placeholderDigest); err != nil {
+			return err
+		}
+		_, err := readWritable(img.FilePath)
+		return err
+	}
+	if img.Digest != "" {
+		return errPinnedVariable(img)
+	}
+	env, err := readWritable(img.EnvFilePath)
+	if err != nil {
+		return err
+	}
+	_, err = setEnvVar(string(env), img.EnvVarName, img.CurrentVersion, img.NewVersion)
+	return err
+}
+
+// parseServices returns the services of a compose file, or nil if it has
+// none.
+func parseServices(path, content string) (*yaml.Node, error) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(content), &doc); err != nil {
+		return nil, fmt.Errorf("parsing %s: %w", path, err)
+	}
+	if len(doc.Content) == 0 {
+		return nil, nil
+	}
+	return mappingValue(doc.Content[0], "services"), nil
+}
+
 // updateComposeFile changes the image version of the selected services in a
 // compose file and leaves the rest of it as it is. digests has the new digest
 // of the images that are pinned to one, keyed by image:version.
 func updateComposeFile(path, content string, images []ContainerImage, digests map[string]string) (string, error) {
-	var doc yaml.Node
-	if err := yaml.Unmarshal([]byte(content), &doc); err != nil {
-		return "", fmt.Errorf("parsing %s: %w", path, err)
-	}
-	var services *yaml.Node
-	if len(doc.Content) > 0 {
-		services = mappingValue(doc.Content[0], "services")
+	services, err := parseServices(path, content)
+	if err != nil {
+		return "", err
 	}
 
 	edits := make(map[int]imageEdit) // by offset
@@ -245,13 +380,16 @@ func imageEditFor(content string, services *yaml.Node, img ContainerImage, newDi
 		if strings.Contains(tag, "$") {
 			return imageEdit{}, fmt.Errorf("its version comes from %s, which dcum can't change", tag)
 		}
-		return imageEdit{}, fmt.Errorf("the file now sets its image to %s, not version %s; refresh to scan it again", node.Value, img.CurrentVersion)
+		if tag == "" && strings.Contains(name, "$") {
+			return imageEdit{}, fmt.Errorf("its image comes from %s, which dcum can't change", name)
+		}
+		return imageEdit{}, outdatedError(fmt.Sprintf("the file now sets its image to %s, not version %s", node.Value, img.CurrentVersion))
 	}
 	if digest != img.Digest {
 		if strings.Contains(digest, "$") {
 			return imageEdit{}, fmt.Errorf("its digest comes from %s, which dcum can't change", digest)
 		}
-		return imageEdit{}, fmt.Errorf("the file now sets its image to %s; refresh to scan it again", node.Value)
+		return imageEdit{}, outdatedError("the file now sets its image to " + node.Value)
 	}
 	// Keep the name as written and the separator, ':' or '@'.
 	value := node.Value[:len(name)+1] + img.NewVersion
@@ -394,7 +532,7 @@ func setEnvVar(content, name, from, to string) (string, error) {
 	case last < 0:
 		return "", fmt.Errorf("%s isn't set in the file", name)
 	case parts[3] != from:
-		return "", fmt.Errorf("%s is %s in the file, but the image uses %s; refresh to scan it again", name, parts[3], from)
+		return "", outdatedError(fmt.Sprintf("%s is %s in the file, but the image uses %s", name, parts[3], from))
 	}
 	lines[last] = parts[1] + parts[2] + to + parts[4] + parts[5]
 	return strings.Join(lines, "\n"), nil

@@ -1,6 +1,7 @@
 package compose
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -237,6 +238,137 @@ func TestUpdateImagesEnvFile(t *testing.T) {
 				t.Fatalf("got error %v, want one containing %q", err, tc.wantErr)
 			}
 			assertFile(t, filepath.Join(dir, ".env"), env)
+		})
+	}
+}
+
+func TestScanSetsSaveError(t *testing.T) {
+	digest := "@sha256:" + strings.Repeat("a", 64)
+	_, images := scan(t, map[string]string{
+		"docker-compose.yml": `include: [included.yml]
+services:
+  plain:
+    image: nginx:1.25.0
+  pinned:
+    image: nginx:1.25.0` + digest + `
+  env:
+    image: nginx:${NGINX}
+  env-pinned:
+    image: nginx:${NGINX}` + digest + `
+  default:
+    image: nginx:${UNSET:-1.25.0}
+  partial:
+    image: nginx:${NGINX}-alpine
+  indirect:
+    image: nginx:${INDIRECT}
+  whole:
+    image: ${IMAGE}
+  extended:
+    extends: {file: base.yml, service: base}
+`,
+		"included.yml": "services:\n  included:\n    image: nginx:1.25.0\n",
+		"base.yml":     "services:\n  base:\n    image: nginx:1.25.0\n",
+		".env":         "NGINX=1.25.0\nINDIRECT=${NGINX}\nIMAGE=nginx:1.25.0\n",
+	})
+	want := map[string]string{
+		"plain":      "",
+		"pinned":     "",
+		"env":        "",
+		"env-pinned": "its image is pinned to a digest, but its version comes from NGINX, and dcum can't change both",
+		"default":    "its version comes from ${UNSET:-1.25.0}; set UNSET in the .env file next to it so that dcum can change it",
+		"partial":    "its version comes from ${NGINX}-alpine, which dcum can't change",
+		// Refreshing doesn't help, so it isn't suggested.
+		"indirect": "INDIRECT is ${NGINX} in the file, but the image uses 1.25.0",
+		"whole":    "its image comes from ${IMAGE}, which dcum can't change",
+		"included": "its image isn't set in this file",
+		"extended": "its image isn't set in this file",
+	}
+	if len(images) != len(want) {
+		t.Errorf("got %d images, want %d", len(images), len(want))
+	}
+	for _, img := range images {
+		if img.SaveError != want[img.ServiceName] {
+			t.Errorf("%s: got %q, want %q", img.ServiceName, img.SaveError, want[img.ServiceName])
+		}
+	}
+}
+
+func TestReadOnlyFilesCantBeSaved(t *testing.T) {
+	content := "services:\n  app:\n    image: myorg/app:1.2.0\n  other:\n    image: myorg/other:${OTHER}\n"
+	env := "OTHER=1.2.0\n"
+	dir, images := scan(t, map[string]string{"docker-compose.yml": content, ".env": env})
+	envPath := filepath.Join(dir, ".env")
+	if err := os.Chmod(envPath, 0444); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := os.OpenFile(envPath, os.O_RDWR, 0); err == nil {
+		f.Close()
+		t.Skip("this user can write read-only files")
+	}
+
+	// The file became read-only after the scan: the compose file, which
+	// comes first, isn't written either.
+	selectVersions(t, images, map[string]string{"app": "1.3.0", "other": "1.3.0"})
+	err := NewScanner(nil).UpdateImages(images, nil)
+	if want := "can't write " + envPath + ": permission denied"; err == nil || err.Error() != want {
+		t.Errorf("got error %v, want %s", err, want)
+	}
+	assertFile(t, filepath.Join(dir, "docker-compose.yml"), content)
+	assertFile(t, envPath, env)
+
+	// The next scan finds that it can't be saved.
+	images, err = NewScanner(nil).Scan(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, img := range images {
+		if unsavable := img.SaveError != ""; unsavable != (img.ServiceName == "other") {
+			t.Errorf("%s: got SaveError %q", img.ServiceName, img.SaveError)
+		}
+	}
+}
+
+func TestUpdateImagesPutsFilesBackWhenWritingFails(t *testing.T) {
+	content := "services:\n  app:\n    image: myorg/app:1.2.0\n  other:\n    image: myorg/other:${OTHER}\n"
+	env := "OTHER=1.2.0\n"
+	diskFull := errors.New("no space left on device")
+
+	for _, tc := range []struct {
+		name        string
+		restoreFail bool
+	}{
+		{"restored", false},
+		{"restoring fails, too", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, images := scan(t, map[string]string{"docker-compose.yml": content, ".env": env})
+			composePath, envPath := filepath.Join(dir, "docker-compose.yml"), filepath.Join(dir, ".env")
+			selectVersions(t, images, map[string]string{"app": "1.3.0", "other": "1.3.0"})
+
+			failed := false
+			writeFile = func(path string, data []byte, perm os.FileMode) error {
+				if path == envPath && !failed {
+					failed = true
+					_ = os.WriteFile(path, data[:3], perm) // a full disk leaves part of the file
+					return &os.PathError{Op: "write", Path: path, Err: diskFull}
+				}
+				if failed && tc.restoreFail && path == composePath {
+					return &os.PathError{Op: "write", Path: path, Err: diskFull}
+				}
+				return os.WriteFile(path, data, perm)
+			}
+			t.Cleanup(func() { writeFile = os.WriteFile })
+
+			err := NewScanner(nil).UpdateImages(images, nil)
+			if !errors.Is(err, diskFull) || errors.Is(err, ErrPartlySaved) != tc.restoreFail {
+				t.Errorf("got error %v, want one about the disk, ErrPartlySaved: %v", err, tc.restoreFail)
+			}
+			assertFile(t, envPath, env)
+			if !tc.restoreFail {
+				assertFile(t, composePath, content)
+			} else if !strings.Contains(err.Error(), "can't put "+composePath+" back") {
+				t.Errorf("error %v doesn't name the file that stays changed", err)
+			}
 		})
 	}
 }

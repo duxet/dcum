@@ -3,6 +3,7 @@ package ui
 import (
 	"testing"
 
+	"github.com/duxet/dcum/internal/compose"
 	"github.com/duxet/dcum/internal/registry"
 )
 
@@ -57,6 +58,26 @@ func TestDefaultVersion(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := DefaultVersion(tc.candidates, tc.maxLevel); got != tc.expected {
+				t.Errorf("expected %q, got %q", tc.expected, got)
+			}
+		})
+	}
+}
+
+func TestAutoSelect(t *testing.T) {
+	candidates := registry.UpdateCandidates{Minor: "16.6", Major: "17.2"}
+	for _, tc := range []struct {
+		name     string
+		img      compose.ContainerImage
+		fallback UpdateLevel
+		expected string
+	}{
+		{"lowest update", compose.ContainerImage{}, UpdateLevelMajor, "16.6"},
+		{"label overrides fallback", compose.ContainerImage{Labels: map[string]string{AutoSelectMaxLabel: "patch"}}, UpdateLevelMajor, ""},
+		{"can't be saved", compose.ContainerImage{SaveError: "its image isn't set in this file"}, UpdateLevelMajor, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := AutoSelect(tc.img, candidates, tc.fallback); got != tc.expected {
 				t.Errorf("expected %q, got %q", tc.expected, got)
 			}
 		})
