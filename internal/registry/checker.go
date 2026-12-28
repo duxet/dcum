@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,7 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -26,7 +28,7 @@ const lookupTimeout = 30 * time.Second
 
 // cacheVersion is part of every cache key. Change it when the way candidates
 // are chosen changes, so that results cached by older versions aren't used.
-const cacheVersion = "3"
+const cacheVersion = "4"
 
 // Checker checks for updates in container registries.
 type Checker struct {
@@ -239,6 +241,39 @@ func sameVariant(current, candidate string) bool {
 	return candidateSuffix == currentSuffix || (candidateSuffix == "" && preRelease.MatchString(currentSuffix))
 }
 
+// runs matches the numbers in a tag suffix, and what is between them.
+var runs = regexp.MustCompile(`\d+|\D+`)
+
+// compareVersions orders versions like semver does, except that it compares
+// the numbers in a suffix as numbers: semver compares ls99 and ls100 as text,
+// which puts ls99 last, although it's the older build.
+func compareVersions(a, b *semver.Version) int {
+	if a.Prerelease() == "" || b.Prerelease() == "" || !sameNumbers(a, b, 3) {
+		return a.Compare(b)
+	}
+	aRuns, bRuns := runs.FindAllString(a.Prerelease(), -1), runs.FindAllString(b.Prerelease(), -1)
+	return slices.CompareFunc(aRuns, bRuns, func(x, y string) int {
+		if isDigit(x[0]) && isDigit(y[0]) {
+			// Compared by length first, as they can be too long for an integer.
+			x, y = strings.TrimLeft(x, "0"), strings.TrimLeft(y, "0")
+			return cmp.Or(cmp.Compare(len(x), len(y)), strings.Compare(x, y))
+		}
+		return strings.Compare(x, y)
+	})
+}
+
+func isDigit(c byte) bool { return c >= '0' && c <= '9' }
+
+// sameNumbering reports whether candidate can be a version that follows
+// current, rather than a date, a build number or a commit hash that happens
+// to be all digits: alpine has tags like 20250108 next to 3 and 3.21. Such a
+// tag starts with a number of at least 6 digits, where current's is much
+// shorter. A number that just got one digit longer still counts.
+func sameNumbering(current, candidate *semver.Version) bool {
+	digits := func(v *semver.Version) int { return len(strconv.FormatUint(v.Major(), 10)) }
+	return digits(candidate) < 6 || digits(candidate) <= digits(current)+1
+}
+
 // ErrNotVersion is returned for an image whose tag isn't a version number,
 // such as latest, so there's no telling which tags are newer.
 var ErrNotVersion = errors.New("its tag isn't a version number")
@@ -333,8 +368,9 @@ func (c *Checker) GetUpdateCandidates(imageName, currentVersion string, includeR
 			// one, so that an update keeps the image variant, such as -alpine,
 			// and doesn't turn a tag like 16.4 into one like 17 that follows
 			// more releases.
+			// Tags numbered in another way, such as dates, aren't updates either.
 			tagPrecision := precision(transformedTag)
-			if includeFilter == nil && (!sameVariant(transformedCurrent, transformedTag) || tagPrecision < currentPrecision) {
+			if includeFilter == nil && (!sameVariant(transformedCurrent, transformedTag) || tagPrecision < currentPrecision || !sameNumbering(currentV, v)) {
 				continue
 			}
 			parsedVersions = append(parsedVersions, versionMapping{
@@ -344,15 +380,15 @@ func (c *Checker) GetUpdateCandidates(imageName, currentVersion string, includeR
 			})
 		}
 
-		sort.Slice(parsedVersions, func(i, j int) bool {
-			return parsedVersions[i].Parsed.LessThan(parsedVersions[j].Parsed)
+		slices.SortFunc(parsedVersions, func(a, b versionMapping) int {
+			return compareVersions(a.Parsed, b.Parsed)
 		})
 
 		var bestPatch, bestMinor, bestMajor versionMapping
 		hasPatch, hasMinor, hasMajor := false, false, false
 
 		for _, v := range parsedVersions {
-			if v.Parsed.LessThan(currentV) || v.Parsed.Equal(currentV) {
+			if compareVersions(v.Parsed, currentV) <= 0 {
 				continue
 			}
 

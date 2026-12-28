@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/google/go-containerregistry/pkg/name"
 )
 
@@ -371,5 +373,79 @@ func TestGetUpdateCandidatesNotVersion(t *testing.T) {
 	// A transform can turn a tag into a version.
 	if _, err := c.GetUpdateCandidates("alpine", "edge", "", "", "^edge$ => 0.0.0", false); err != nil {
 		t.Errorf("with a transform: got error %v, want none", err)
+	}
+}
+
+func TestCompareVersions(t *testing.T) {
+	// Each list goes from the oldest version to the newest.
+	for _, versions := range [][]string{
+		{"1.2.3-ls9", "1.2.3-ls99", "1.2.3-ls100", "1.2.4-ls1"},
+		{"16.4.0-debian-12-r9", "16.4.0-debian-12-r14", "16.4.0-debian-13-r0"},
+		{"1.30.8-r2-ls389", "1.30.8-r10-ls5"},
+		{"7.2.4-alpine", "7.2.4-alpine3.9", "7.2.4-alpine3.19", "7.2.4-alpine4"},
+		{"2.0.0-alpha.1", "2.0.0-beta.2", "2.0.0-beta.11", "2.0.0-rc.1", "2.0.0"},
+		{"1.0.0-build99999999999999999999", "1.0.0-build100000000000000000000"},
+	} {
+		for i, a := range versions {
+			for j, b := range versions {
+				got := compareVersions(semver.MustParse(a), semver.MustParse(b))
+				if want := cmp.Compare(i, j); got != want {
+					t.Errorf("compareVersions(%s, %s) = %d, want %d", a, b, got, want)
+				}
+			}
+		}
+	}
+}
+
+func TestGetUpdateCandidatesComparesBuildNumbers(t *testing.T) {
+	for _, tc := range []struct {
+		current string
+		tags    []string
+		want    UpdateCandidates
+	}{
+		// An older build is never an update.
+		{"v1.33.2-ls135", []string{"v1.33.2-ls99", "v1.33.2-ls134", "v1.33.2-ls135"}, UpdateCandidates{}},
+		{"1.2.3-ls99", []string{"1.2.3-ls98", "1.2.3-ls99", "1.2.3-ls100", "1.2.3-ls101"}, UpdateCandidates{Patch: "1.2.3-ls101"}},
+		{"1.2.3-ls99", []string{"1.3.0-ls9", "1.3.0-ls10", "1.3.0-ls11"}, UpdateCandidates{Minor: "1.3.0-ls11"}},
+		{"16.4.0-debian-12-r14", []string{"16.4.0-debian-12-r9", "16.4.0-debian-12-r14"}, UpdateCandidates{}},
+	} {
+		c := newChecker("", time.Hour)
+		fakeTags(c, tc.tags...)
+		got, err := c.GetUpdateCandidates("team/app", tc.current, "", "", "", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != tc.want {
+			t.Errorf("%s with tags %v: got %+v, want %+v", tc.current, tc.tags, got, tc.want)
+		}
+	}
+}
+
+func TestGetUpdateCandidatesIgnoresOtherNumbering(t *testing.T) {
+	alpine := []string{"3", "3.20", "3.21", "20240329", "20250108"}
+	for _, tc := range []struct {
+		name, current, include string
+		tags                   []string
+		want                   UpdateCandidates
+	}{
+		{"dates next to versions", "3", "", alpine, UpdateCandidates{}},
+		{"dates don't hide a new major version", "3", "", append([]string{"4"}, alpine...), UpdateCandidates{Major: "4"}},
+		{"dates follow dates", "20240329", "", alpine, UpdateCandidates{Major: "20250108"}},
+		{"commit hash of digits", "2.1.0", "", []string{"2.1.0", "4815162.0.0"}, UpdateCandidates{}},
+		{"calendar versions", "0.118.5", "", []string{"0.118.5", "2024.12.1"}, UpdateCandidates{Major: "2024.12.1"}},
+		{"build numbers that got longer", "99998", "", []string{"99998", "100001"}, UpdateCandidates{Major: "100001"}},
+		{"include label decides", "3", `^\d{8}$`, alpine, UpdateCandidates{Major: "20250108"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newChecker("", time.Hour)
+			fakeTags(c, tc.tags...)
+			got, err := c.GetUpdateCandidates("alpine", tc.current, tc.include, "", "", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Errorf("got %+v, want %+v", got, tc.want)
+			}
+		})
 	}
 }
