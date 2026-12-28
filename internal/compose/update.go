@@ -263,10 +263,10 @@ type outdatedError string
 
 func (e outdatedError) Error() string { return string(e) + "; refresh to scan it again" }
 
-// setSaveErrors sets SaveError of the images that were just scanned in the
-// compose file at path, so that a UI doesn't select updates that saving would
-// refuse.
-func setSaveErrors(path string, images []ContainerImage) {
+// setSaveInfo sets SaveError and VersionSource of the images that were just
+// scanned in the compose file at path, so that a UI doesn't select updates
+// that saving would refuse.
+func setSaveInfo(path string, images []ContainerImage) {
 	var services *yaml.Node
 	content, err := os.ReadFile(path)
 	if err == nil {
@@ -275,7 +275,7 @@ func setSaveErrors(path string, images []ContainerImage) {
 	for i, img := range images {
 		imgErr := err
 		if imgErr == nil {
-			imgErr = checkSave(string(content), services, img)
+			images[i].VersionSource, imgErr = checkSave(string(content), services, img)
 		}
 		var outdated outdatedError
 		if errors.As(imgErr, &outdated) {
@@ -287,26 +287,33 @@ func setSaveErrors(path string, images []ContainerImage) {
 	}
 }
 
-// checkSave returns why another version of img can't be saved, or nil.
-// content and services are those of its compose file.
-func checkSave(content string, services *yaml.Node, img ContainerImage) error {
+// checkSave returns where the version of img is written, or an error that
+// says why another version can't be saved. Services can share a variable in a
+// .env file, or an image through a YAML anchor. content and services are those
+// of the compose file.
+func checkSave(content string, services *yaml.Node, img ContainerImage) (source string, err error) {
 	img.NewVersion = "0" // which version it is doesn't matter
 	if !versionInEnvFile(img) {
-		if _, err := imageEditFor(content, services, img, placeholderDigest); err != nil {
-			return err
+		edit, err := imageEditFor(content, services, img, placeholderDigest)
+		if err != nil {
+			return "", err
 		}
-		_, err := readWritable(img.FilePath)
-		return err
+		if _, err := readWritable(img.FilePath); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("%s:%d", img.FilePath, edit.offset), nil
 	}
 	if img.Digest != "" {
-		return errPinnedVariable(img)
+		return "", errPinnedVariable(img)
 	}
 	env, err := readWritable(img.EnvFilePath)
 	if err != nil {
-		return err
+		return "", err
 	}
-	_, err = setEnvVar(string(env), img.EnvVarName, img.CurrentVersion, img.NewVersion)
-	return err
+	if _, err := setEnvVar(string(env), img.EnvVarName, img.CurrentVersion, img.NewVersion); err != nil {
+		return "", err
+	}
+	return img.EnvFilePath + ":" + img.EnvVarName, nil
 }
 
 // parseServices returns the services of a compose file, or nil if it has

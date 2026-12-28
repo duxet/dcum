@@ -16,7 +16,7 @@ Run `dcum --version` to see which version you have.
 
 Run dcum to start the UI. App will automatically find all docker-compose files in the current directory and subdirectories. All found container images will be displayed in a table. For each record you will be able to pick the version you want to upgrade to. After you have selected the versions you want to upgrade to, you can apply the changes.
 
-Saving changes only the services you selected: their `image:` in the compose file, or the variable in the `.env` file that their version comes from. If writing one of the files fails, dcum puts back the ones it already changed and tells you why.
+Saving changes only the services you selected: their `image:` in the compose file, or the variable in the `.env` file that their version comes from. Services that share a variable, or an image through a YAML anchor, always have the same version, so selecting a version for one selects it for all of them. If writing one of the files fails, dcum puts back the ones it already changed and tells you why.
 
 dcum can't change some images, for example because their version comes from a variable that isn't set in a `.env` file, or because you can't write to their compose file. Their updates show as "can't save", and you can't select them, so that they don't get in the way of the others. Press Enter on one to see why; the web UI shows it below the versions.
 
@@ -86,10 +86,10 @@ dcum skips folders it isn't allowed to read, such as the data folder of a databa
 
 ### Automatic Version Selection
 
-Set `autoselect_max` to the highest update level (`patch`, `minor` or `major`) that dcum selects automatically for all services. The default is `major`.
+Set `autoselect_max` to the highest update level (`patch`, `minor` or `major`) that dcum selects automatically for all services. The default is `minor`, because major updates can need changes to your setup or data.
 
 ```yaml
-autoselect_max: minor
+autoselect_max: patch
 ```
 
 The `dcum.autoselect.max` label overrides it per service (see [Labels](#labels)).
@@ -132,15 +132,20 @@ Without `wud.tag.include`, dcum only suggests tags like the current one, so an u
 
 ### Limiting automatic selection
 
-After checking for updates, dcum selects the lowest available update for each service (patch, then minor, then major). Some services, like databases, need extra care for major upgrades. Set `dcum.autoselect.max` to stop dcum from selecting those automatically (or set `autoselect_max` in the configuration file to do it for all services):
+After checking for updates, dcum selects the lowest available patch or minor update for each service. Set `dcum.autoselect.max` to `patch` for services that need extra care, or to `major` for services whose major updates dcum should select, too, when there's no lower one (or set `autoselect_max` in the configuration file to do it for all services):
 
 ```yaml
 services:
   db:
     image: postgres:16.4
     labels:
-      - 'dcum.autoselect.max=minor'
+      - 'dcum.autoselect.max=patch'
 ```
+
+dcum never selects these updates by itself:
+
+- From a version like `10.11.11` to a calendar version like `2021.12.16`: the higher number doesn't tell that it's newer.
+- Different versions for services that share theirs. They're only updated when the same version is the default for all of them.
 
 Higher updates are still listed: when none is selected, the New v column shows `- ↑`, and you can press Enter to cycle to the major version yourself. A value other than `patch`, `minor` or `major` turns off automatic selection for that service.
 

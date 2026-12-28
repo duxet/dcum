@@ -283,3 +283,55 @@ func TestUnsavableUpdatesAreExplained(t *testing.T) {
 		}
 	}
 }
+
+func TestSharedVersionsAreSelectedAndSavedTogether(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir) // the table shows paths relative to it
+	envPath := filepath.Join(dir, ".env")
+	for path, content := range map[string]string{
+		filepath.Join(dir, "compose.yaml"): "services:\n  ml:\n    image: team/ml:${APP}\n  server:\n    image: team/server:${APP}\n  web:\n    image: nginx:1.25.0\n",
+		envPath:                            "APP=1.0.0\n",
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	images, err := compose.NewScanner(nil).Scan(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewRoot(&config.Config{AutoSelectMax: "major"})
+	r.app.SetRoot(r.pages, true)
+	r.images = images
+	r.images[1].UpdatePatch = "1.0.1" // only server has an update
+	r.checkStatus = map[int]CheckState{0: CheckStateDone, 1: CheckStateDone, 2: CheckStateDone}
+	// The filter keeps ml, because it can change, too. Selecting doesn't move
+	// the rows.
+	r.filterUpdates = true
+	r.refreshTable()
+	if want := []int{0, 1}; !slices.Equal(r.displayedIndices, want) {
+		t.Fatalf("got rows %v, want those of ml and server", r.displayedIndices)
+	}
+
+	// Selecting it for server shows that ml changes, too.
+	r.selectRow(2)
+	if shown := screenText(t, r); !strings.Contains(shown, "1.0.1 (shared)") || !strings.Contains(shown, "1.0.1 (Pat)") {
+		t.Errorf("the table doesn't show that both services change:\n%s", shown)
+	}
+	// Enter on ml deselects both.
+	r.selectRow(1)
+	if r.images[0].NewVersion != "" || r.images[1].NewVersion != "" {
+		t.Errorf("got selections %q and %q, want none", r.images[0].NewVersion, r.images[1].NewVersion)
+	}
+
+	r.selectRow(2)
+	r.saveChanges()
+	if data, _ := os.ReadFile(envPath); string(data) != "APP=1.0.1\n" {
+		t.Errorf(".env is %q after saving", data)
+	}
+	for _, img := range r.images[:2] {
+		if img.CurrentVersion != "1.0.1" || img.NewVersion != "" {
+			t.Errorf("%s: got version %s and selection %q after saving, want 1.0.1 and none", img.ServiceName, img.CurrentVersion, img.NewVersion)
+		}
+	}
+}

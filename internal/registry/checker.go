@@ -22,13 +22,18 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
-// lookupTimeout limits how long listing the tags of an image may take, so a
-// registry that stops responding can't stall a check.
+// lookupTimeout limits how long a registry may take to answer, so one that
+// stops responding can't stall a check.
 const lookupTimeout = 30 * time.Second
+
+// maxListTimeouts limits how long listing all tags of an image may take, in
+// lookup timeouts. Registries send the tags in pages, and an image can have
+// over a hundred of them, so the whole list can take much longer than one.
+const maxListTimeouts = 10
 
 // cacheVersion is part of every cache key. Change it when the way candidates
 // are chosen changes, so that results cached by older versions aren't used.
-const cacheVersion = "4"
+const cacheVersion = "5"
 
 // Checker checks for updates in container registries.
 type Checker struct {
@@ -55,8 +60,31 @@ func (dockerKeychain) Resolve(target authn.Resource) (authn.Authenticator, error
 	return auth, nil
 }
 
-func listTags(ctx context.Context, repo name.Repository) ([]string, error) {
-	return remote.List(repo, remote.WithContext(ctx), remote.WithAuthFromKeychain(dockerKeychain{}))
+// listTags lists the tags of an image. Each page of them may take as long as
+// timeout.
+func listTags(ctx context.Context, repo name.Repository, timeout time.Duration) ([]string, error) {
+	puller, err := remote.NewPuller(remote.WithAuthFromKeychain(dockerKeychain{}))
+	if err != nil {
+		return nil, err
+	}
+	// The first page comes with the lister, so Next returns it right away.
+	firstCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	lister, err := puller.Lister(firstCtx, repo)
+	if err != nil {
+		return nil, err
+	}
+	var tags []string
+	for lister.HasNext() {
+		pageCtx, cancel := context.WithTimeout(ctx, timeout)
+		page, err := lister.Next(pageCtx)
+		cancel()
+		if err != nil {
+			return nil, err
+		}
+		tags = append(tags, page.Tags...)
+	}
+	return tags, nil
 }
 
 type CachedCandidates struct {
@@ -85,7 +113,9 @@ func newChecker(cachePath string, cacheTTL time.Duration) *Checker {
 		cachePath: cachePath,
 		cacheTTL:  cacheTTL,
 		timeout:   lookupTimeout,
-		listTags:  listTags,
+	}
+	c.listTags = func(ctx context.Context, repo name.Repository) ([]string, error) {
+		return listTags(ctx, repo, c.timeout)
 	}
 	c.loadCache()
 	return c
@@ -274,6 +304,23 @@ func sameNumbering(current, candidate *semver.Version) bool {
 	return digits(candidate) < 6 || digits(candidate) <= digits(current)+1
 }
 
+// Renumbered reports whether an update from the tag current to the tag newer
+// changes how the versions are numbered, usually to calendar versions, like
+// from 0.118.5 to 2020.12.0. The higher number doesn't tell that it's newer:
+// jellyfin has the tag 2021.12.16 of an old build next to 10.11.11.
+func Renumbered(current, newer, transformExpr string) bool {
+	from, err := semver.NewVersion(ApplyTransform(current, transformExpr))
+	if err != nil {
+		return false
+	}
+	to, err := semver.NewVersion(ApplyTransform(newer, transformExpr))
+	return err == nil && renumbered(from, to)
+}
+
+func renumbered(from, to *semver.Version) bool {
+	return from.Major() < 1000 && to.Major() >= 1000
+}
+
 // ErrNotVersion is returned for an image whose tag isn't a version number,
 // such as latest, so there's no telling which tags are newer.
 var ErrNotVersion = errors.New("its tag isn't a version number")
@@ -317,7 +364,7 @@ func (c *Checker) GetUpdateCandidates(imageName, currentVersion string, includeR
 		}
 
 		// Fetch tags
-		ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
+		ctx, cancel := context.WithTimeout(context.Background(), maxListTimeouts*c.timeout)
 		defer cancel()
 		tags, err := c.listTags(ctx, repo)
 		if err != nil {
@@ -405,6 +452,11 @@ func (c *Checker) GetUpdateCandidates(imageName, currentVersion string, includeR
 				bestMinor = v
 				hasMinor = true
 			} else if v.Parsed.Major() > currentV.Major() {
+				// Calendar versions come last, whether they're newer or not,
+				// so they don't replace a version like the current one.
+				if hasMajor && renumbered(currentV, v.Parsed) && !renumbered(currentV, bestMajor.Parsed) {
+					continue
+				}
 				bestMajor = v
 				hasMajor = true
 			}

@@ -433,6 +433,7 @@ func TestGetUpdateCandidatesIgnoresOtherNumbering(t *testing.T) {
 		{"dates follow dates", "20240329", "", alpine, UpdateCandidates{Major: "20250108"}},
 		{"commit hash of digits", "2.1.0", "", []string{"2.1.0", "4815162.0.0"}, UpdateCandidates{}},
 		{"calendar versions", "0.118.5", "", []string{"0.118.5", "2024.12.1"}, UpdateCandidates{Major: "2024.12.1"}},
+		{"calendar versions don't hide a new major version", "10.11.11", "", []string{"10.11.11", "11.0.0", "11.1.0", "2021.11.2", "2021.12.16"}, UpdateCandidates{Major: "11.1.0"}},
 		{"build numbers that got longer", "99998", "", []string{"99998", "100001"}, UpdateCandidates{Major: "100001"}},
 		{"include label decides", "3", `^\d{8}$`, alpine, UpdateCandidates{Major: "20250108"}},
 	} {
@@ -447,5 +448,57 @@ func TestGetUpdateCandidatesIgnoresOtherNumbering(t *testing.T) {
 				t.Errorf("got %+v, want %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestRenumbered(t *testing.T) {
+	for _, tc := range []struct {
+		current, newer, transform string
+		want                      bool
+	}{
+		{"10.11.11", "2021.12.16", "", true},
+		{"v3", "v20250108", "", true},
+		{"10.11.11", "11.0.0", "", false},
+		{"2024.12.1", "2025.1.0", "", false},
+		{"1.2.3", "", "", false},
+		{"latest", "2021.12.16", "", false},
+		{"build-1.2", "build-2024.1", `^build-(.+)$ => $1`, true},
+	} {
+		if got := Renumbered(tc.current, tc.newer, tc.transform); got != tc.want {
+			t.Errorf("Renumbered(%q, %q, %q) = %v, want %v", tc.current, tc.newer, tc.transform, got, tc.want)
+		}
+	}
+}
+
+// An image can have so many tags that listing them takes longer than the
+// registry may take to answer once.
+func TestListTagsAllowsManyPages(t *testing.T) {
+	const pages, timeout = 5, 400 * time.Millisecond
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v2/" {
+			return
+		}
+		page := 1
+		if last := r.URL.Query().Get("last"); last != "" {
+			_, _ = fmt.Sscan(last, &page)
+			page++
+		}
+		time.Sleep(timeout / 4)
+		if page < pages {
+			w.Header().Set("Link", fmt.Sprintf(`<%s?last=%d>; rel="next"`, r.URL.Path, page))
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"name": "team/app", "tags": []string{fmt.Sprintf("1.0.%d", page)}})
+	}))
+	defer srv.Close()
+	dockerConfig(t, `{}`)
+	c := newChecker("", time.Hour)
+	c.timeout = timeout
+
+	got, err := c.GetUpdateCandidates(strings.TrimPrefix(srv.URL, "http://")+"/team/app", "1.0.1", "", "", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (UpdateCandidates{Patch: "1.0.5"}); got != want {
+		t.Errorf("got %+v, want %+v from the last page", got, want)
 	}
 }

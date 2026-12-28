@@ -530,6 +530,64 @@ func TestUnsavableUpdatesDontBlockOthers(t *testing.T) {
 	waitIdle(t, s)
 }
 
+func TestSharedVersionsAreSelectedAndSavedTogether(t *testing.T) {
+	files := map[string]string{
+		"compose.yaml": "services:\n  ml:\n    image: team/ml:${APP}\n  server:\n    image: team/server:${APP}\n  web:\n    image: nginx:1.25.0\n",
+		".env":         "APP=1.0.0\n",
+	}
+	dir := t.TempDir()
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	images, err := compose.NewScanner(nil).Scan(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checker := &fakeChecker{results: map[string]registry.UpdateCandidates{
+		"team/ml:1.0.0":     {Patch: "1.0.1"},
+		"team/server:1.0.0": {Patch: "1.0.2"},
+		"team/ml:1.0.2":     {},
+		"team/server:1.0.2": {},
+		"nginx:1.25.0":      {Patch: "1.25.5"},
+		"nginx:1.25.5":      {},
+	}}
+	s, ts := newServer(t, defaultConfig, dir, images, checker)
+
+	// ml and server have different defaults, so neither is selected, and
+	// they don't keep web from being saved.
+	ml, server := findImage(t, s.snapshot(), "ml"), findImage(t, s.snapshot(), "server")
+	if ml.Selected != "" || server.Selected != "" || !slices.Equal(ml.SharedWith, []int{server.ID}) || !slices.Equal(server.SharedWith, []int{ml.ID}) {
+		t.Errorf("got %+v and %+v, want them shared and not selected", ml, server)
+	}
+	if code, body := do(t, ts, http.MethodPost, "/api/save", ""); code != http.StatusOK || body != `{"saved":1}` {
+		t.Fatalf("saving web: got %d %s", code, body)
+	}
+	waitIdle(t, s)
+
+	// Selecting a version for one selects it for both, and saving updates
+	// both rows.
+	if code, body := do(t, ts, http.MethodPut, fmt.Sprintf("/api/images/%d", server.ID), `{"selected":"1.0.2"}`); code != http.StatusNoContent {
+		t.Fatalf("selecting server: got %d %s", code, body)
+	}
+	if ml := findImage(t, s.snapshot(), "ml"); ml.Selected != "1.0.2" {
+		t.Errorf("ml: got selection %q, want that of server", ml.Selected)
+	}
+	if code, body := do(t, ts, http.MethodPost, "/api/save", ""); code != http.StatusOK || body != `{"saved":2}` {
+		t.Fatalf("saving server: got %d %s", code, body)
+	}
+	waitIdle(t, s)
+	for _, service := range []string{"ml", "server"} {
+		if img := findImage(t, s.snapshot(), service); img.Current != "1.0.2" || img.Selected != "" {
+			t.Errorf("%s after saving: %+v, want current version 1.0.2", service, img)
+		}
+	}
+	if data, _ := os.ReadFile(filepath.Join(dir, ".env")); string(data) != "APP=1.0.2\n" {
+		t.Errorf(".env is %q after saving", data)
+	}
+}
+
 func TestStateListsSkippedFiles(t *testing.T) {
 	root := filepath.FromSlash("/stacks")
 	skipped := []error{fmt.Errorf("%s: yaml: line 3: did not find expected key", filepath.Join(root, "bad", "compose.yml"))}

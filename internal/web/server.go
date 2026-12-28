@@ -96,7 +96,7 @@ type Options struct {
 func NewServer(cfg *config.Config, opts Options) *Server {
 	autoSelectMax, ok := ui.ParseUpdateLevel(cfg.AutoSelectMax)
 	if !ok {
-		autoSelectMax = ui.UpdateLevelMajor
+		autoSelectMax = ui.UpdateLevelMinor
 	}
 	s := &Server{
 		root:          opts.Root,
@@ -263,10 +263,10 @@ func (s *Server) checkGroup(g ui.ImageGroup, force, autoSelect bool) {
 		}
 		img := &s.images[i]
 		img.UpdatePatch, img.UpdateMinor, img.UpdateMajor = candidates.Patch, candidates.Minor, candidates.Major
-		if autoSelect {
-			img.NewVersion = ui.AutoSelect(*img, candidates, s.autoSelectMax)
-		}
 		s.checks[i] = imageCheck{status: statusDone}
+		if autoSelect {
+			ui.AutoSelect(s.images, i, func(i int) bool { return s.checks[i].status == statusDone }, s.autoSelectMax)
+		}
 	}
 	s.done += len(g.Indices)
 	s.notify()
@@ -310,6 +310,8 @@ type imageState struct {
 	EnvFile   string       `json:"envFile,omitempty"`
 	Digest    string       `json:"digest,omitempty"`
 	SaveError string       `json:"saveError,omitempty"` // why its updates can't be saved
+	// SharedWith are the IDs of the images that always have the same version.
+	SharedWith []int `json:"sharedWith,omitempty"`
 }
 
 type updatesState struct {
@@ -350,6 +352,8 @@ func (s *Server) snapshot() state {
 			EnvVar:    img.EnvVarName,
 			Digest:    img.Digest,
 			SaveError: s.relativePaths(img.SaveError),
+
+			SharedWith: ui.SharedWith(s.images, i),
 		}
 		if img.EnvFilePath != "" {
 			st.Images[i].EnvFile = s.relPath(img.EnvFilePath)
@@ -495,7 +499,7 @@ func (s *Server) handleSelect(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "dcum can't save it: "+s.relativePaths(img.SaveError))
 		return
 	}
-	img.NewVersion = req.Selected
+	ui.SelectVersion(s.images, id, req.Selected)
 	s.notify()
 	w.WriteHeader(http.StatusNoContent)
 }

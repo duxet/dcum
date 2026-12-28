@@ -38,6 +38,15 @@ function hasUpdates(img) {
   return LEVELS.some((level) => img.updates[level]);
 }
 
+// sharing returns the images that always have the same version as img.
+function sharing(img) {
+  return (img.sharedWith ?? []).map((id) => state.images[id]);
+}
+
+function serviceNames(images) {
+  return images.map((img) => img.service).join(', ');
+}
+
 function render(next) {
   state = next;
   receivedAt = Date.now();
@@ -126,6 +135,9 @@ function currentCell(img) {
   if (img.envVar) {
     td.append(el('span', { className: 'tag', textContent: 'env', title: `Set by ${img.envVar} in ${img.envFile}` }));
   }
+  if (img.sharedWith) {
+    td.append(el('span', { className: 'tag', textContent: 'shared', title: `Set in the same place as the version of ${serviceNames(sharing(img))}, so they always get the same one` }));
+  }
   if (img.digest) {
     td.append(el('span', { className: 'tag', textContent: 'digest', title: `Pinned to ${img.digest}. Saving pins the new version to its digest.` }));
   }
@@ -149,7 +161,7 @@ function updateCell(img) {
       el('span', { className: 'status failed', textContent: 'Check failed' }),
       el('span', { className: 'error-detail', textContent: img.error, title: img.error }),
     );
-  } else if (!hasUpdates(img)) {
+  } else if (!hasUpdates(img) && !img.selected) {
     td.append(el('span', { className: 'status', textContent: 'No updates' }));
   } else {
     const choices = el('div', { className: 'choices' }, choice(img, 'keep', ''));
@@ -158,15 +170,25 @@ function updateCell(img) {
     for (const level of LEVELS) {
       if (img.updates[level]) choices.append(choice(img, level, img.updates[level]));
     }
+    // Selected for a service that shares its version.
+    if (img.selected && !LEVELS.some((level) => img.updates[level] === img.selected)) {
+      choices.append(choice(img, 'shared', img.selected));
+    }
     td.append(choices);
     if (img.saveError) td.append(el('span', { className: 'save-error', textContent: `Can't save: ${img.saveError}.` }));
   }
   return td;
 }
 
+function chipTitle(img, level, version) {
+  if (level === 'keep') return `Keep ${img.current}`;
+  if (level === 'shared') return `${version} was selected for ${serviceNames(sharing(img))}, and applies here, too`;
+  return `${version} (${level} update)`;
+}
+
 function choice(img, level, version) {
   const keep = level === 'keep';
-  const chip = el('span', { className: 'chip', title: keep ? `Keep ${img.current}` : `${version} (${level} update)` },
+  const chip = el('span', { className: 'chip', title: chipTitle(img, level, version) },
     el('span', { className: 'ver', textContent: keep ? 'Keep' : version }));
   if (!keep) chip.append(el('span', { className: 'level', textContent: level }));
   const input = el('input', { type: 'radio', name: `version-${img.id}`, value: version, checked: img.selected === version, disabled: Boolean(img.saveError) });
@@ -177,7 +199,7 @@ function applyFilter() {
   const only = updatesOnly.checked;
   const shownFiles = new Set();
   for (const img of state.images) {
-    const shown = !only || hasUpdates(img);
+    const shown = !only || hasUpdates(img) || sharing(img).some(hasUpdates);
     rows.get(img.id).tr.hidden = !shown;
     if (shown) shownFiles.add(img.file);
   }
