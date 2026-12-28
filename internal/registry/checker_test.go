@@ -469,3 +469,36 @@ func TestRenumbered(t *testing.T) {
 		}
 	}
 }
+
+// An image can have so many tags that listing them takes longer than the
+// registry may take to answer once.
+func TestListTagsAllowsManyPages(t *testing.T) {
+	const pages, timeout = 5, 400 * time.Millisecond
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v2/" {
+			return
+		}
+		page := 1
+		if last := r.URL.Query().Get("last"); last != "" {
+			_, _ = fmt.Sscan(last, &page)
+			page++
+		}
+		time.Sleep(timeout / 4)
+		if page < pages {
+			w.Header().Set("Link", fmt.Sprintf(`<%s?last=%d>; rel="next"`, r.URL.Path, page))
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"name": "team/app", "tags": []string{fmt.Sprintf("1.0.%d", page)}})
+	}))
+	defer srv.Close()
+	dockerConfig(t, `{}`)
+	c := newChecker("", time.Hour)
+	c.timeout = timeout
+
+	got, err := c.GetUpdateCandidates(strings.TrimPrefix(srv.URL, "http://")+"/team/app", "1.0.1", "", "", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (UpdateCandidates{Patch: "1.0.5"}); got != want {
+		t.Errorf("got %+v, want %+v from the last page", got, want)
+	}
+}
