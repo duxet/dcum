@@ -61,7 +61,7 @@ func TestRefreshScansTheComposeFilesAgain(t *testing.T) {
 	if want := "api 1.0.0 -> 1.0.1,web 1.0.1 -> "; strings.Join(rows, ",") != want {
 		t.Errorf("got rows %q, want %q", strings.Join(rows, ","), want)
 	}
-	if !strings.Contains(shown, "1 compose file couldn't be read") || !strings.Contains(shown, filepath.Join("bad", "compose.yaml")) {
+	if !strings.Contains(shown, "1 file or folder couldn't be read") || !strings.Contains(shown, filepath.Join("bad", "compose.yaml")) {
 		t.Errorf("the screen doesn't list the broken file:\n%s", shown)
 	}
 

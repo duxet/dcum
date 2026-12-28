@@ -374,7 +374,10 @@ td.current { white-space: nowrap; }
 .choice.minor { --level: var(--minor); --level-bg: var(--minor-bg); }
 .choice.major { --level: var(--major); --level-bg: var(--major-bg); }
 
-.choice:hover .chip { border-color: var(--level); }
+.choice:hover input:enabled + .chip { border-color: var(--level); }
+
+.choice input:disabled { cursor: not-allowed; }
+.choice input:disabled + .chip { opacity: 0.6; }
 
 .choice input:checked + .chip {
   border-color: var(--level);
@@ -407,6 +410,15 @@ td.current { white-space: nowrap; }
   font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.save-error {
+  display: block;
+  max-width: 60ch;
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
 }
 
 .spinner {

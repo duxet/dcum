@@ -2,7 +2,9 @@ package compose
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -31,6 +33,7 @@ type ContainerImage struct {
 	EnvVarName     string // Name of the environment variable (e.g. GRAYLOG_VERSION) if the version is defined in a .env file
 	EnvFilePath    string // Path to the .env file containing the version definition
 	Digest         string // Digest the image is pinned to after its tag, like sha256:… in redis:7.2.4@sha256:…
+	SaveError      string // Why dcum can't save another version of the image, or "" if it can
 }
 
 // Scanner scans directories for docker-compose files.
@@ -45,40 +48,56 @@ func NewScanner(excludePatterns []string) *Scanner {
 	}
 }
 
-// Skipped returns an error for each compose file that the last Scan
-// couldn't read. Each error starts with the file's path.
+// Skipped returns an error for each compose file or directory that the last
+// Scan couldn't read. Each error starts with its path.
 func (s *Scanner) Skipped() []error {
 	return s.skipped
 }
 
-// Scan walks the directory tree and finds all docker-compose files and their images.
+// Scan walks the directory tree and finds all docker-compose files and their
+// images. It leaves out what it can't read, which Skipped returns, and fails
+// only if it can't read rootDir itself.
 func (s *Scanner) Scan(rootDir string) ([]ContainerImage, error) {
 	var images []ContainerImage
 	s.skipped = nil
 
 	err := filepath.Walk(rootDir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
+		if err != nil && path == rootDir {
 			return err
 		}
+		isDir := info != nil && info.IsDir() // there's no info if reading it failed
 
 		// Get relative path for pattern matching
-		relPath, err := filepath.Rel(rootDir, path)
-		if err != nil {
+		relPath, relErr := filepath.Rel(rootDir, path)
+		if relErr != nil {
 			relPath = path
 		}
 
 		// Check if path matches any exclusion pattern
-		if s.shouldExclude(relPath, info.IsDir()) {
-			if info.IsDir() {
+		if s.shouldExclude(relPath, isDir) {
+			if isDir {
 				return filepath.SkipDir
 			}
 			return nil
 		}
 
-		if info.IsDir() {
-			if strings.HasPrefix(info.Name(), ".") && info.Name() != "." {
-				return filepath.SkipDir // Skip hidden directories like .git
+		if isDir && strings.HasPrefix(info.Name(), ".") && info.Name() != "." {
+			return filepath.SkipDir // Skip hidden directories like .git
+		}
+
+		// Keep scanning when something can't be read, such as the data
+		// directory of a database, which often belongs to another user.
+		// Files can also be deleted during the scan; that's fine.
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				s.skipped = append(s.skipped, fmt.Errorf("%s: %w", path, withoutPath(err)))
 			}
+			if isDir {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if isDir {
 			return nil
 		}
 
@@ -95,6 +114,16 @@ func (s *Scanner) Scan(rootDir string) ([]ContainerImage, error) {
 	})
 
 	return images, err
+}
+
+// withoutPath returns the cause of a failed file operation, without the path
+// that its error starts with, for messages that name the file themselves.
+func withoutPath(err error) error {
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		return pathErr.Err
+	}
+	return err
 }
 
 // shouldExclude reports whether a path relative to the scanned directory
@@ -337,6 +366,7 @@ func parseComposeFile(path string) ([]ContainerImage, error) {
 			Digest:         digest,
 		})
 	}
+	setSaveErrors(path, images)
 
 	return images, nil
 }

@@ -62,7 +62,7 @@ type Server struct {
 
 	mu        sync.Mutex
 	images    []compose.ContainerImage
-	skipped   []string     // compose files that couldn't be read, and why
+	skipped   []string     // files and folders that couldn't be read, and why
 	checks    []imageCheck // indexed like images
 	checking  bool
 	saving    bool      // whether a save is looking up digests
@@ -83,7 +83,7 @@ type Options struct {
 	Root string
 	// Images are the images found in the compose files.
 	Images []compose.ContainerImage
-	// Skipped has an error for each compose file that couldn't be read.
+	// Skipped has an error for each file or folder that couldn't be read.
 	Skipped []error
 	// Rescan, if set, scans the compose files again on Refresh and returns
 	// what Images and Skipped would be.
@@ -112,7 +112,7 @@ func NewServer(cfg *config.Config, opts Options) *Server {
 	return s
 }
 
-// setImages replaces the images and the unreadable compose files with those
+// setImages replaces the images and the unreadable files with those
 // of a scan, all to be checked. The caller must hold s.mu, unless s is new.
 func (s *Server) setImages(images []compose.ContainerImage, skipped []error) {
 	s.images = slices.Clone(images)
@@ -264,7 +264,7 @@ func (s *Server) checkGroup(g ui.ImageGroup, force, autoSelect bool) {
 		img := &s.images[i]
 		img.UpdatePatch, img.UpdateMinor, img.UpdateMajor = candidates.Patch, candidates.Minor, candidates.Major
 		if autoSelect {
-			img.NewVersion = ui.DefaultVersion(candidates, ui.AutoSelectMax(img.Labels, s.autoSelectMax))
+			img.NewVersion = ui.AutoSelect(*img, candidates, s.autoSelectMax)
 		}
 		s.checks[i] = imageCheck{status: statusDone}
 	}
@@ -309,6 +309,7 @@ type imageState struct {
 	EnvVar    string       `json:"envVar,omitempty"`
 	EnvFile   string       `json:"envFile,omitempty"`
 	Digest    string       `json:"digest,omitempty"`
+	SaveError string       `json:"saveError,omitempty"` // why its updates can't be saved
 }
 
 type updatesState struct {
@@ -348,6 +349,7 @@ func (s *Server) snapshot() state {
 			Error:     s.checks[i].err,
 			EnvVar:    img.EnvVarName,
 			Digest:    img.Digest,
+			SaveError: s.relativePaths(img.SaveError),
 		}
 		if img.EnvFilePath != "" {
 			st.Images[i].EnvFile = s.relPath(img.EnvFilePath)
@@ -487,6 +489,10 @@ func (s *Server) handleSelect(w http.ResponseWriter, r *http.Request) {
 	case "", img.UpdatePatch, img.UpdateMinor, img.UpdateMajor:
 	default:
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("%s is not an available update of %s", req.Selected, img.ServiceName))
+		return
+	}
+	if req.Selected != "" && img.SaveError != "" {
+		writeError(w, http.StatusConflict, "dcum can't save it: "+s.relativePaths(img.SaveError))
 		return
 	}
 	img.NewVersion = req.Selected

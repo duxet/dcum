@@ -141,7 +141,7 @@ func TestSkippedFilesAreShownAtStart(t *testing.T) {
 	r.app.SetRoot(r.pages, true)
 	r.showSkipped([]error{errors.New("bad/docker-compose.yml: yaml: line 1: did not find expected key")})
 
-	if shown := screenText(t, r); !strings.Contains(shown, "1 compose file couldn't be read") || !strings.Contains(shown, "bad/docker-compose.yml") {
+	if shown := screenText(t, r); !strings.Contains(shown, "1 file or folder couldn't be read") || !strings.Contains(shown, "bad/docker-compose.yml") {
 		t.Errorf("the screen doesn't list the skipped file:\n%s", shown)
 	}
 	r.pages.InputHandler()(tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone), func(tview.Primitive) {})
@@ -251,6 +251,35 @@ func TestNotVersionMessage(t *testing.T) {
 		got := NotVersionMessage(compose.ContainerImage{ImageName: "redis", CurrentVersion: tc.version})
 		if !strings.Contains(got, tc.want) || strings.Contains(got, tc.dontWant) {
 			t.Errorf("%s: got %q, want it to say %q and not %q", tc.version, got, tc.want, tc.dontWant)
+		}
+	}
+}
+
+func TestUnsavableUpdatesAreExplained(t *testing.T) {
+	r := NewRoot(&config.Config{AutoSelectMax: "major"})
+	r.app.SetRoot(r.pages, true)
+	r.images = []compose.ContainerImage{
+		{ServiceName: "tools", ImageName: "alpine", CurrentVersion: "3.19.0", UpdatePatch: "3.19.1", UpdateMinor: "3.21.0", SaveError: "its version comes from ${TAG}, which dcum can't change"},
+		{ServiceName: "db", ImageName: "postgres", CurrentVersion: "17.2", SaveError: "its image isn't set in this file"},
+	}
+	r.checkStatus = map[int]CheckState{0: CheckStateDone, 1: CheckStateDone}
+	r.refreshTable()
+	if shown := screenText(t, r); strings.Count(shown, "can't save ↑") != 1 {
+		t.Errorf("only the service with updates should show that they can't be saved:\n%s", shown)
+	}
+
+	r.selectRow(2)
+	if r.dialogOpen() {
+		t.Error("Enter opened a dialog for a service without updates")
+	}
+	r.selectRow(1)
+	if r.images[0].NewVersion != "" {
+		t.Errorf("Enter selected %s, which can't be saved", r.images[0].NewVersion)
+	}
+	shown := screenText(t, r)
+	for _, want := range []string{"Can't update tools", "3.19.1, 3.21.0", "dcum can't save them: its version comes from ${TAG}"} {
+		if !strings.Contains(shown, want) {
+			t.Errorf("the dialog doesn't show %q:\n%s", want, shown)
 		}
 	}
 }
